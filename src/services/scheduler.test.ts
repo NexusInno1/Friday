@@ -769,4 +769,69 @@ describe("ProactiveScheduler", () => {
       expect(sentCalls[0].options?.parse_mode).toBeUndefined();
     });
   });
+
+  it("resets delivery_attempts after successful recurring reminder delivery so later transient failures do not cancel it", async () => {
+    const pastTime = new Date(Date.now() - 10_000).toISOString();
+    const reminder = await store.createReminder({
+      userId: 12345,
+      chatId: 12345,
+      message: "Daily standup",
+      triggerAt: pastTime,
+      isRecurring: true,
+      cronExpression: "0 9 * * *",
+    });
+
+    // Simulate 5 prior successful cycles where delivery_attempts accumulated if never reset
+    await store.updateReminder(reminder.id, { delivery_attempts: 4 });
+
+    // 5th successful delivery
+    const deliveredCount = await scheduler.checkDueReminders();
+    expect(deliveredCount).toBe(1);
+
+    const afterSuccess = await store.getReminder(reminder.id, 12345);
+    expect(afterSuccess?.is_cancelled).toBe(false);
+    expect(afterSuccess?.delivery_attempts).toBe(0);
+
+    // Force next occurrence due and simulate a single transient network failure
+    await store.updateReminder(reminder.id, {
+      trigger_at: new Date(Date.now() - 1000).toISOString(),
+    });
+    dispatcher.sendMessage = async () => {
+      throw new Error("Transient Telegram timeout");
+    };
+
+    await scheduler.checkDueReminders();
+    const afterSingleFailure = await store.getReminder(reminder.id, 12345);
+    expect(afterSingleFailure?.is_cancelled).toBe(false);
+    expect(afterSingleFailure?.delivery_attempts).toBe(1);
+  });
+
+  it("completes a recurring reminder cleanly if cron_expression is corrupt after delivery instead of spamming", async () => {
+    const pastTime = new Date(Date.now() - 10_000).toISOString();
+    const reminder = await store.createReminder({
+      userId: 12345,
+      chatId: 12345,
+      message: "Corrupt cron reminder",
+      triggerAt: pastTime,
+      isRecurring: true,
+      cronExpression: "not-a-valid-cron",
+    });
+
+    const deliveredCount = await scheduler.checkDueReminders();
+    expect(deliveredCount).toBe(1);
+    expect(dispatcher.dispatched.length).toBe(1);
+
+    const updated = await store.getReminder(reminder.id, 12345);
+    expect(updated?.is_completed).toBe(true);
+    expect(updated?.lease_until).toBeNull();
+  });
+
+  it("handles claimDueReminders errors gracefully without throwing an unhandled rejection", async () => {
+    vi.spyOn(store, "claimDueReminders").mockRejectedValueOnce(new Error("DB unreachable"));
+    const count = await scheduler.checkDueReminders();
+    expect(count).toBe(0);
+    // Mutex must be released so subsequent polls still run
+    const nextCount = await scheduler.checkDueReminders();
+    expect(nextCount).toBe(0);
+  });
 });

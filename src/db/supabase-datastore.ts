@@ -106,10 +106,14 @@ export class SupabaseDataStore implements DataStore {
       throw new Error(`Failed to save message: ${error.message}`);
     }
 
-    await this.db
+    const { error: touchError } = await this.db
       .from("conversations")
       .update({ updated_at: new Date().toISOString() })
       .eq("id", conversationId);
+
+    if (touchError) {
+      console.warn("[supabase-store] Failed to update conversation timestamp:", touchError.message);
+    }
   }
 
   async getContextMessages(
@@ -395,13 +399,13 @@ export class SupabaseDataStore implements DataStore {
       .from("messages")
       .select("id, role, content, created_at")
       .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: true })
+      .order("created_at", { ascending: false })
       .limit(limit);
 
     if (error || !data) {
       return [];
     }
-    return data;
+    return [...data].reverse();
   }
 
   async searchMessageHistory(
@@ -676,9 +680,12 @@ export class SupabaseDataStore implements DataStore {
   async getMemoryCount(userId?: number): Promise<number> {
     let query = this.db.from("memories").select("*", { count: "exact", head: true });
     if (userId) {
-      query = query.eq("user_id", userId);
+      query = query.eq("user_id", userId).eq("is_active", true);
     }
-    const { count } = await query;
+    const { count, error } = await query;
+    if (error) {
+      throw new Error(`Failed to get memory count: ${error.message}`);
+    }
     return count ?? 0;
   }
 
@@ -853,7 +860,10 @@ export class SupabaseDataStore implements DataStore {
     if (userId) {
       query = query.eq("user_id", userId);
     }
-    const { count } = await query;
+    const { count, error } = await query;
+    if (error) {
+      throw new Error(`Failed to get active reminder count: ${error.message}`);
+    }
     return count ?? 0;
   }
 
@@ -894,7 +904,7 @@ export class SupabaseDataStore implements DataStore {
 
   async markDailyBriefingSent(userId: number, briefingDate: string, modelUsed?: string): Promise<void> {
     const nowIso = new Date().toISOString();
-    await this.db
+    const { error } = await this.db
       .from("scheduled_briefings")
       .update({
         sent_at: nowIso,
@@ -902,6 +912,10 @@ export class SupabaseDataStore implements DataStore {
       })
       .eq("user_id", userId)
       .eq("briefing_date", briefingDate);
+
+    if (error) {
+      throw new Error(`Failed to mark daily briefing sent: ${error.message}`);
+    }
   }
 
   async getLastBriefingDate(userId: number): Promise<string | null> {
@@ -949,6 +963,7 @@ export class SupabaseDataStore implements DataStore {
 
     if (error) {
       console.error("[supabase-store] Failed to upsert user profile:", error.message);
+      throw new Error(`Failed to upsert user profile: ${error.message}`);
     }
   }
 
@@ -959,12 +974,15 @@ export class SupabaseDataStore implements DataStore {
     error?: string | null
   ): Promise<void> {
     try {
-      await this.db.from("activity_logs").insert({
+      const { error: insertError } = await this.db.from("activity_logs").insert({
         user_id: userId,
         event_type: eventType,
         payload: payload ?? null,
         error: error ?? null,
       });
+      if (insertError) {
+        console.error("[supabase-store] Failed to insert activity log:", insertError.message);
+      }
     } catch (err) {
       console.error("[supabase-store] Failed to insert activity log:", err);
     }

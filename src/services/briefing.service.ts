@@ -144,6 +144,17 @@ export function isValidRecentArticle(publishedDate?: string | null, maxAgeHours 
   return ageMs >= -4 * 3600 * 1000 && ageMs <= maxAgeHours * 3600 * 1000;
 }
 
+function isExcludedDomain(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    return BRIEFING_EXCLUDE_DOMAINS.some(
+      (d) => hostname === d || hostname.endsWith(`.${d}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Returns true if a result title or url is non-news, explainer, video, or generic landing page. */
 export function isLowQualityTitle(title: string, url?: string): boolean {
   const outletStripped = title.replace(/\s*\|\s*(the indian express|hindustan times|times of india|ndtv|livemint|the hindu|india today|news18)\s*$/i, "").trim();
@@ -169,13 +180,19 @@ export function isLowQualityTitle(title: string, url?: string): boolean {
   // URL checks
   if (url) {
     const cleanUrl = url.toLowerCase();
-    if (BRIEFING_EXCLUDE_DOMAINS.some((d) => cleanUrl.includes(d))) return true;
-    if (/\b(videos?|watch|podcasts?)\b/.test(cleanUrl)) return true;
+    if (isExcludedDomain(url)) return true;
+    let urlPath = cleanUrl.split("?")[0];
+    try {
+      urlPath = new URL(url).pathname.toLowerCase();
+    } catch {
+      // Keep string fallback if URL is relative or malformed
+    }
+    if (/(?:^|\/)(?:videos?|watch|podcasts?)(?:\/|$)/.test(urlPath)) return true;
     if (/\b(liveblog|live-updates?|live-news|live-coverage)\b/.test(cleanUrl)) return true;
     if (/\b(statements?|speeches|press-releases?)\b/.test(cleanUrl)) return true;
     if (/\b(newsletters?|upsc-)\b/.test(cleanUrl)) return true;
 
-    const cleanPath = cleanUrl.split("?")[0].replace(/\/+$/, "");
+    const cleanPath = urlPath.replace(/\/+$/, "");
     const genericPathSuffixes = [
       "/india-news",
       "/news",
@@ -259,7 +276,7 @@ export function extractSourceAndCleanHeadline(
   url?: string
 ): { headline: string; source: string } {
   let clean = title.trim();
-  const delimiterMatch = clean.match(/\s+[-|]\s+([^|-]+)$/);
+  const delimiterMatch = clean.match(/\s+[-|–—]\s+([^-|–—]+)$/);
   let source = "";
   if (delimiterMatch) {
     source = delimiterMatch[1].trim();
@@ -326,13 +343,6 @@ export function buildWhyItMatters(content?: string, headline?: string): string {
 
     bestSentence = cleanS;
     break;
-  }
-
-  if (!bestSentence && rawSentences.length > 0) {
-    const first = rawSentences[0].replace(/^[#>*•\-–—\s\d.]+/g, "").trim();
-    if (first.split(/\s+/).filter(Boolean).length >= 4) {
-      bestSentence = first;
-    }
   }
 
   if (!bestSentence) return "";

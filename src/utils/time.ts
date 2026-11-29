@@ -46,26 +46,7 @@ export function parseTimeString(input: string): string {
   );
 }
 
-/**
- * Computes the ISO string representing 23:59:59.999 in the target timezone for a given date.
- */
-export function getEndOfDayISO(timezone: string, baseDate: Date = new Date()): string {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-
-  const parts = formatter.formatToParts(baseDate);
-  const year = parseInt(parts.find((p) => p.type === "year")!.value, 10);
-  const month = parseInt(parts.find((p) => p.type === "month")!.value, 10);
-  const day = parseInt(parts.find((p) => p.type === "day")!.value, 10);
-
-  // Target time in local values: year, month, day, 23:59:59.999
-  const targetUtcEstimate = Date.UTC(year, month - 1, day, 23, 59, 59, 999);
-
-  // Check what local time targetUtcEstimate corresponds to in the target timezone
+function getTimezoneOffsetMs(timezone: string, utcMs: number): number {
   const tzFormatter = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
     year: "numeric",
@@ -77,19 +58,52 @@ export function getEndOfDayISO(timezone: string, baseDate: Date = new Date()): s
     hourCycle: "h23",
   });
 
-  const tzParts = tzFormatter.formatToParts(new Date(targetUtcEstimate));
-  const tzYear = parseInt(tzParts.find((p) => p.type === "year")!.value, 10);
-  const tzMonth = parseInt(tzParts.find((p) => p.type === "month")!.value, 10);
-  const tzDay = parseInt(tzParts.find((p) => p.type === "day")!.value, 10);
-  const tzHour = parseInt(tzParts.find((p) => p.type === "hour")!.value, 10);
-  const tzMinute = parseInt(tzParts.find((p) => p.type === "minute")!.value, 10);
-  const tzSecond = parseInt(tzParts.find((p) => p.type === "second")!.value, 10);
+  const parts = tzFormatter.formatToParts(new Date(utcMs));
+  const partMap = new Map(parts.map((p) => [p.type, p.value]));
+  const tzYear = parseInt(partMap.get("year")!, 10);
+  const tzMonth = parseInt(partMap.get("month")!, 10);
+  const tzDay = parseInt(partMap.get("day")!, 10);
+  const tzHour = parseInt(partMap.get("hour")!, 10);
+  const tzMinute = parseInt(partMap.get("minute")!, 10);
+  const tzSecond = parseInt(partMap.get("second")!, 10);
 
-  const tzAsUtcMs = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMinute, tzSecond, 999);
-  const offsetMs = tzAsUtcMs - targetUtcEstimate;
+  const msRemainder = ((utcMs % 1000) + 1000) % 1000;
+  const tzAsUtcMs = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMinute, tzSecond, msRemainder);
+  return tzAsUtcMs - utcMs;
+}
 
-  const exactUtcMs = targetUtcEstimate - offsetMs;
+function getTimeInTimezoneISO(
+  timezone: string,
+  baseDate: Date,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number
+): string {
+  const dateParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(baseDate);
+
+  const dateMap = new Map(dateParts.map((p) => [p.type, p.value]));
+  const year = parseInt(dateMap.get("year")!, 10);
+  const month = parseInt(dateMap.get("month")!, 10);
+  const day = parseInt(dateMap.get("day")!, 10);
+
+  const targetLocalAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  // Two-pass refinement handles DST transitions where targetLocalAsUtcMs and exactUtcMs differ in offset
+  const firstPassMs = targetLocalAsUtcMs - getTimezoneOffsetMs(timezone, targetLocalAsUtcMs);
+  const exactUtcMs = targetLocalAsUtcMs - getTimezoneOffsetMs(timezone, firstPassMs);
   return new Date(exactUtcMs).toISOString();
+}
+
+/**
+ * Computes the ISO string representing 23:59:59.999 in the target timezone for a given date.
+ */
+export function getEndOfDayISO(timezone: string, baseDate: Date = new Date()): string {
+  return getTimeInTimezoneISO(timezone, baseDate, 23, 59, 59, 999);
 }
 
 /**
@@ -97,42 +111,5 @@ export function getEndOfDayISO(timezone: string, baseDate: Date = new Date()): s
  */
 export function getTargetTimeISO(timeStr: string, timezone: string, baseDate: Date = new Date()): string {
   const [targetHour, targetMinute] = timeStr.split(":").map(Number);
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-
-  const parts = formatter.formatToParts(baseDate);
-  const year = parseInt(parts.find((p) => p.type === "year")!.value, 10);
-  const month = parseInt(parts.find((p) => p.type === "month")!.value, 10);
-  const day = parseInt(parts.find((p) => p.type === "day")!.value, 10);
-
-  const targetUtcEstimate = Date.UTC(year, month - 1, day, targetHour, targetMinute, 0, 0);
-
-  const tzFormatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
-
-  const tzParts = tzFormatter.formatToParts(new Date(targetUtcEstimate));
-  const tzYear = parseInt(tzParts.find((p) => p.type === "year")!.value, 10);
-  const tzMonth = parseInt(tzParts.find((p) => p.type === "month")!.value, 10);
-  const tzDay = parseInt(tzParts.find((p) => p.type === "day")!.value, 10);
-  const tzHour = parseInt(tzParts.find((p) => p.type === "hour")!.value, 10);
-  const tzMinute = parseInt(tzParts.find((p) => p.type === "minute")!.value, 10);
-  const tzSecond = parseInt(tzParts.find((p) => p.type === "second")!.value, 10);
-
-  const tzAsUtcMs = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMinute, tzSecond, 0);
-  const offsetMs = tzAsUtcMs - targetUtcEstimate;
-
-  const exactUtcMs = targetUtcEstimate - offsetMs;
-  return new Date(exactUtcMs).toISOString();
+  return getTimeInTimezoneISO(timezone, baseDate, targetHour, targetMinute, 0, 0);
 }

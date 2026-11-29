@@ -94,4 +94,33 @@ describe("handleStatus command", () => {
     expect(sentMessage).toContain("⚠️ Degraded (Database Unreachable)");
     expect(sentMessage).toContain("🔴 Disconnected (Connection refused)");
   });
+
+  it("reports configured OPENAI_MODEL when provider is openai and resolved Gemini model when retired", async () => {
+    setEnv({
+      ...env(),
+      DEFAULT_LLM_PROVIDER: "openai",
+      OPENAI_MODEL: "gpt-4.1",
+      OPENAI_API_KEY: "sk-proj-test_key_456",
+    });
+
+    let sentMessage = "";
+    const ctx = {
+      reply: vi.fn(async (text: string) => {
+        sentMessage = text;
+        return {};
+      }),
+    } as unknown as Context;
+
+    await handleStatus(ctx);
+    expect(sentMessage).toContain("• **AI Provider**: `openai` (gpt-4.1)");
+
+    setEnv({
+      ...env(),
+      DEFAULT_LLM_PROVIDER: "gemini",
+      GEMINI_MODEL: "gemini-2.0-flash",
+    });
+
+    await handleStatus(ctx);
+    expect(sentMessage).toContain("• **AI Provider**: `gemini` (gemini-3.5-flash-lite)");
+  });
 });

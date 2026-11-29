@@ -18,6 +18,7 @@ import { getAssistantEngine, AssistantEngine } from "../services/agent.service.j
 import { getScheduler, ProactiveScheduler, TelegramDispatcher } from "../services/scheduler.service.js";
 import { registerCallbacks } from "./callbacks/index.js";
 import { chunkMessage } from "../utils/chunk.js";
+import { redactSecrets } from "../utils/sanitize.js";
 
 export interface BotFactoryOptions {
   token?: string;
@@ -90,7 +91,7 @@ export function createBot(options: BotFactoryOptions = {}): Bot {
       }
     } catch (error) {
       console.error("[bot:agent] Failed to generate response:", error);
-      const errMsg = error instanceof Error ? error.message : "Unknown error";
+      const errMsg = redactSecrets(error instanceof Error ? error.message : "Unknown error");
       await ctx
         .reply(
           `⚠️ **Encountered an issue processing that:** ${errMsg}\n\nPlease try again or ask with more specifics, Boss.`,

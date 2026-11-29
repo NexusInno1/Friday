@@ -22,6 +22,46 @@ export function getOpenCodeFence(text: string): string | null {
   return isOpen ? currentLang : null;
 }
 
+const FENCE_CLOSE = "\n```";
+
+interface SplitPoint {
+  cutIndex: number;
+  skipCount: number;
+  boundaryType: "paragraph" | "line" | "space" | "hard";
+}
+
+function findSplitPoint(candidate: string, allowNewlineSplits = true): SplitPoint {
+  if (allowNewlineSplits) {
+    const lastDoubleNewline = candidate.lastIndexOf("\n\n");
+    if (lastDoubleNewline > 0) {
+      return { cutIndex: lastDoubleNewline, skipCount: 2, boundaryType: "paragraph" };
+    }
+    const lastNewline = candidate.lastIndexOf("\n");
+    if (lastNewline > 0) {
+      return { cutIndex: lastNewline, skipCount: 1, boundaryType: "line" };
+    }
+  }
+  const lastSpace = candidate.lastIndexOf(" ");
+  if (lastSpace > 0) {
+    return { cutIndex: lastSpace, skipCount: 1, boundaryType: "space" };
+  }
+  return { cutIndex: candidate.length, skipCount: 0, boundaryType: "hard" };
+}
+
+function applySplit(
+  remaining: string,
+  limit: number,
+  allowNewlineSplits = true
+): { chunk: string; nextRemaining: string } {
+  const split = findSplitPoint(remaining.slice(0, limit), allowNewlineSplits);
+  const chunk = remaining.slice(0, split.cutIndex);
+  let nextRemaining = remaining.slice(split.cutIndex + split.skipCount);
+  if (split.boundaryType === "paragraph" || split.boundaryType === "line") {
+    nextRemaining = nextRemaining.trimStart();
+  }
+  return { chunk, nextRemaining };
+}
+
 /**
  * Splits a long text message into chunks of up to `maxLength` characters,
  * preferring boundaries in order:
@@ -32,7 +72,7 @@ export function getOpenCodeFence(text: string): string | null {
  *
  * Ensures that if a chunk boundary falls inside a markdown code block,
  * the code block is cleanly closed at the end of the chunk and reopened
- * at the beginning of the next chunk.
+ * at the beginning of the next chunk without exceeding `maxLength`.
  */
 export function chunkMessage(text: string, maxLength = 4000): string[] {
   if (!text || text.length === 0) {
@@ -51,52 +91,36 @@ export function chunkMessage(text: string, maxLength = 4000): string[] {
       break;
     }
 
-    const candidate = remaining.slice(0, maxLength);
-
-    let cutIndex = -1;
-    let skipCount = 0;
-    let boundaryType: "paragraph" | "line" | "space" | "hard" = "hard";
-
-    // Try finding double newline
-    const lastDoubleNewline = candidate.lastIndexOf("\n\n");
-    if (lastDoubleNewline > 0) {
-      cutIndex = lastDoubleNewline;
-      skipCount = 2;
-      boundaryType = "paragraph";
-    } else {
-      // Try finding single newline
-      const lastNewline = candidate.lastIndexOf("\n");
-      if (lastNewline > 0) {
-        cutIndex = lastNewline;
-        skipCount = 1;
-        boundaryType = "line";
-      } else {
-        // Try finding space
-        const lastSpace = candidate.lastIndexOf(" ");
-        if (lastSpace > 0) {
-          cutIndex = lastSpace;
-          skipCount = 1;
-          boundaryType = "space";
-        } else {
-          // Hard cut
-          cutIndex = maxLength;
-          skipCount = 0;
-          boundaryType = "hard";
-        }
-      }
-    }
-
-    let chunk = remaining.slice(0, cutIndex);
-    let nextRemaining = remaining.slice(cutIndex + skipCount);
-    if (boundaryType === "paragraph" || boundaryType === "line") {
-      nextRemaining = nextRemaining.trimStart();
-    }
+    let { chunk, nextRemaining } = applySplit(remaining, maxLength);
 
     // Check if chunk ends inside an open code fence
-    const openLang = getOpenCodeFence(chunk);
-    if (openLang !== null) {
-      chunk = chunk + "\n```";
-      nextRemaining = "```" + openLang + "\n" + nextRemaining;
+    let openLang = getOpenCodeFence(chunk);
+    if (openLang !== null && maxLength > FENCE_CLOSE.length) {
+      const fenceBudget = maxLength - FENCE_CLOSE.length;
+      // Reserve space for the closing fence so the final chunk never exceeds maxLength
+      if (chunk.length > fenceBudget) {
+        ({ chunk, nextRemaining } = applySplit(remaining, fenceBudget));
+        openLang = getOpenCodeFence(chunk);
+      }
+
+      if (openLang !== null) {
+        let reopenPrefix = "```" + openLang + "\n";
+        // Avoid splitting right after the opening fence line with zero content consumed
+        if (reopenPrefix.length + nextRemaining.length >= remaining.length) {
+          ({ chunk, nextRemaining } = applySplit(remaining, fenceBudget, false));
+          openLang = getOpenCodeFence(chunk);
+          reopenPrefix = openLang !== null ? "```" + openLang + "\n" : "";
+        }
+
+        if (
+          openLang !== null &&
+          chunk.length + FENCE_CLOSE.length <= maxLength &&
+          reopenPrefix.length + nextRemaining.length < remaining.length
+        ) {
+          chunk = chunk + FENCE_CLOSE;
+          nextRemaining = reopenPrefix + nextRemaining;
+        }
+      }
     }
 
     chunks.push(chunk);

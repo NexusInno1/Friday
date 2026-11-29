@@ -215,4 +215,18 @@ describe("EnvSchema - TELEGRAM_WEBHOOK_SECRET and WEBHOOK_URL rules", () => {
       expect(customRes.data.EMBEDDING_MODEL).toBe("text-embedding-custom");
     }
   });
+
+  it("rejects non-numeric TELEGRAM_ALLOWED_USER_ID and invalid HEALTH_PORT values", () => {
+    const badUserId = EnvSchema.safeParse({
+      ...baseValidEnv,
+      TELEGRAM_ALLOWED_USER_ID: "not-a-number",
+    });
+    expect(badUserId.success).toBe(false);
+
+    const badPort = EnvSchema.safeParse({
+      ...baseValidEnv,
+      HEALTH_PORT: "abc",
+    });
+    expect(badPort.success).toBe(false);
+  });
 });

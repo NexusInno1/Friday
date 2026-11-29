@@ -11,7 +11,8 @@ export const EnvSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().min(1, "TELEGRAM_BOT_TOKEN is required"),
   TELEGRAM_ALLOWED_USER_ID: z
     .string()
-    .min(1, "TELEGRAM_ALLOWED_USER_ID is required")
+    .trim()
+    .regex(/^\d+$/, "TELEGRAM_ALLOWED_USER_ID must be a valid positive integer")
     .transform(Number),
 
   // AI Provider
@@ -57,7 +58,10 @@ export const EnvSchema = z.object({
   HEALTH_PORT: z
     .union([z.string(), z.number()])
     .optional()
-    .transform((val) => Number(process.env.PORT || val || "8080")),
+    .transform((val) => Number(process.env.PORT || val || "8080"))
+    .refine((port) => Number.isInteger(port) && port >= 1 && port <= 65535, {
+      message: "HEALTH_PORT must be a valid port number (1-65535)",
+    }),
 
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   })
