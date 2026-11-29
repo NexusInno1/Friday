@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseTimeString, getEndOfDayISO } from "./time.js";
+import { parseTimeString, getEndOfDayISO, getTargetTimeISO } from "./time.js";
 
 describe("parseTimeString", () => {
   it("parses 24-hour format HH:MM correctly", () => {
@@ -64,5 +64,18 @@ describe("getEndOfDayISO", () => {
     const fixedDate = new Date("2026-08-22T10:00:00.000Z");
     const endOfDayUTC = getEndOfDayISO("UTC", fixedDate);
     expect(endOfDayUTC).toBe("2026-08-22T23:59:59.999Z");
+  });
+
+  it("computes exact target time across DST fall-back transition", () => {
+    // 2026-11-01 is DST fall-back in America/New_York (EDT -4 -> EST -5 at 02:00 local / 06:00Z)
+    const dstFallBackDate = new Date("2026-11-01T12:00:00.000Z");
+    // 07:00 EST (-5) = 12:00 UTC
+    expect(getTargetTimeISO("07:00", "America/New_York", dstFallBackDate)).toBe(
+      "2026-11-01T12:00:00.000Z"
+    );
+    // 23:59:59.999 EST (-5) = 2026-11-02T04:59:59.999Z
+    expect(getEndOfDayISO("America/New_York", dstFallBackDate)).toBe(
+      "2026-11-02T04:59:59.999Z"
+    );
   });
 });

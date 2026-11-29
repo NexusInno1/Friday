@@ -31,15 +31,33 @@ export function resolveGeminiModel(configuredModel?: string): string {
   return model;
 }
 
+/**
+ * Returns the active model name for the configured (or overridden) provider.
+ */
+export function getConfiguredModelName(providerOverride?: "gemini" | "groq" | "openai"): string {
+  const {
+    DEFAULT_LLM_PROVIDER,
+    GEMINI_MODEL,
+    GROQ_MODEL,
+    OPENAI_MODEL,
+  } = env();
+  const provider = providerOverride ?? DEFAULT_LLM_PROVIDER;
+
+  if (provider === "groq") {
+    return GROQ_MODEL || DEFAULT_GROQ_MODEL;
+  }
+  if (provider === "openai") {
+    return OPENAI_MODEL || DEFAULT_OPENAI_MODEL;
+  }
+  return resolveGeminiModel(GEMINI_MODEL);
+}
+
 export function getModel(providerOverride?: "gemini" | "groq" | "openai"): LanguageModel {
   const {
     DEFAULT_LLM_PROVIDER,
     GEMINI_API_KEY,
     OPENAI_API_KEY,
-    OPENAI_MODEL,
     GROQ_API_KEY,
-    GEMINI_MODEL,
-    GROQ_MODEL,
   } = env();
   const provider = providerOverride ?? DEFAULT_LLM_PROVIDER;
 
@@ -48,17 +66,16 @@ export function getModel(providerOverride?: "gemini" | "groq" | "openai"): Langu
       baseURL: "https://api.groq.com/openai/v1",
       apiKey: GROQ_API_KEY,
     });
-    return groq(GROQ_MODEL || DEFAULT_GROQ_MODEL);
+    return groq(getConfiguredModelName("groq"));
   }
 
   if (provider === "openai" && OPENAI_API_KEY) {
     const openai = createOpenAI({ apiKey: OPENAI_API_KEY });
-    const modelId = OPENAI_MODEL || DEFAULT_OPENAI_MODEL;
-    return openai(modelId);
+    return openai(getConfiguredModelName("openai"));
   }
 
   const google = createGoogleGenerativeAI({ apiKey: GEMINI_API_KEY });
-  return google(resolveGeminiModel(GEMINI_MODEL));
+  return google(getConfiguredModelName("gemini"));
 }
 
 /**

@@ -127,7 +127,11 @@ export class ProactiveScheduler {
     const timezone = env().USER_TIMEZONE;
 
     // 1. Minute-by-minute reminder poller with explicit timezone
-    this.reminderCron = new Cron("* * * * *", { timezone }, () => void this.checkDueReminders());
+    this.reminderCron = new Cron("* * * * *", { timezone }, () => {
+      void this.checkDueReminders().catch((err) =>
+        console.error("[scheduler] Unhandled error in reminder poller:", err)
+      );
+    });
 
     // 2. Daily fact compaction at 3 AM (ADR-0006)
     this.compactionCron = new Cron("0 3 * * *", { timezone }, () => {
@@ -227,19 +231,30 @@ export class ProactiveScheduler {
           );
 
           if (reminder.is_recurring && reminder.cron_expression) {
-            const nextRun = new Cron(reminder.cron_expression, {
-              timezone: env().USER_TIMEZONE,
-            }).nextRun();
+            let nextRun: Date | null = null;
+            try {
+              nextRun = new Cron(reminder.cron_expression, {
+                timezone: env().USER_TIMEZONE,
+              }).nextRun();
+            } catch (cronErr) {
+              console.error(
+                `[scheduler] Invalid cron expression on reminder ${reminder.id} ("${reminder.cron_expression}"); marking completed:`,
+                cronErr
+              );
+            }
 
             if (nextRun) {
               await this.store.updateReminder(reminder.id, {
                 trigger_at: nextRun.toISOString(),
                 lease_until: null,
+                // Reset per-occurrence retry counter so lifetime deliveries don't exhaust future retries
+                delivery_attempts: 0,
               });
             } else {
               await this.store.updateReminder(reminder.id, {
                 is_completed: true,
                 lease_until: null,
+                delivery_attempts: 0,
               });
             }
           } else {
@@ -272,6 +287,9 @@ export class ProactiveScheduler {
         }
       }
       return processed;
+    } catch (err) {
+      console.error("[scheduler] Failed to poll due reminders:", err);
+      return 0;
     } finally {
       this.isCheckingReminders = false;
     }
@@ -417,9 +435,11 @@ export class ProactiveScheduler {
       this.briefingCron.stop();
     }
 
-    this.briefingCron = new Cron(cronExpression, { timezone: USER_TIMEZONE }, () =>
-      void this.sendDailyBriefing()
-    );
+    this.briefingCron = new Cron(cronExpression, { timezone: USER_TIMEZONE }, () => {
+      void this.sendDailyBriefing().catch((err) =>
+        console.error("[scheduler] Unhandled error in daily briefing cron:", err)
+      );
+    });
 
     console.log(`📅 Daily briefing scheduled at ${timeStr} (${USER_TIMEZONE})`);
   }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   isLowQualityTitle,
   buildWhyItMatters,
+  extractSourceAndCleanHeadline,
   queryTavilyCategory,
   fetchCategoryNews,
   BRIEFING_CATEGORIES,
@@ -41,12 +42,53 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
           "https://thehindu.com/news/national/defense-treaty"
         )
       ).toBe(false);
-      expect(
-        isLowQualityTitle(
+      expect(isLowQualityTitle(
           "Supreme Court directs central government to notify new digital data rules",
           "https://indianexpress.com/article/india/data-rules"
         )
       ).toBe(false);
+    });
+
+    it("does not false-positive exclude legitimate domains containing x.com as substring", () => {
+      expect(
+        isLowQualityTitle(
+          "AI startups raise billions in Q4 venture round across US and Europe",
+          "https://www.vox.com/technology/2026/ai-funding"
+        )
+      ).toBe(false);
+      expect(
+        isLowQualityTitle(
+          "SpaceX completes orbital refueling milestone for Artemis mission",
+          "https://spacex.com/updates/artemis-milestone"
+        )
+      ).toBe(false);
+      expect(
+        isLowQualityTitle(
+          "Anthropic posts update on enterprise safety benchmarks",
+          "https://x.com/anthropicai/status/12345"
+        )
+      ).toBe(true);
+    });
+
+    it("allows legitimate news URLs whose article slug contains watch, video, or podcast", () => {
+      expect(
+        isLowQualityTitle(
+          "Apple Watch sales ban appeal rejected by federal court",
+          "https://www.reuters.com/technology/apple-watch-sales-ban-2026/"
+        )
+      ).toBe(false);
+      expect(
+        isLowQualityTitle(
+          "OpenAI unveils upgraded AI film generation model for studios",
+          "https://www.theverge.com/2026/11/ai-video-generation-model"
+        )
+      ).toBe(false);
+      expect(
+        isLowQualityTitle(
+          "Reuters launches dedicated video page for breaking coverage",
+          "https://www.reuters.com/video/breaking-news-clip"
+        )
+      ).toBe(true);
     });
   });
 
@@ -108,6 +150,13 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
       const summary = buildWhyItMatters(rawContent);
       expect(summary).not.toBe("2.");
       expect(summary).toContain("European equities traded flat");
+    });
+
+    it("returns empty string instead of echoing headline when snippet only repeats headline", () => {
+      const headline = "Gold climbs more than 1% as inflation fears ease";
+      const rawContent = "Gold climbs more than 1% as inflation fears ease on global markets.";
+      const summary = buildWhyItMatters(rawContent, headline);
+      expect(summary).toBe("");
     });
   });
 
@@ -216,6 +265,21 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
 
       expect(result).toContain("Anthropic releases Claude 3.5 Haiku enterprise model - TechCrunch");
       expect(result).not.toContain("(older than 24h)");
+    });
+
+    it("extracts outlet names separated by en-dash or em-dash", () => {
+      expect(
+        extractSourceAndCleanHeadline("Global Summit Reaches Historic Treaty – Reuters")
+      ).toEqual({
+        headline: "Global Summit Reaches Historic Treaty",
+        source: "Reuters",
+      });
+      expect(
+        extractSourceAndCleanHeadline("OpenAI launches new reasoning model — The Verge")
+      ).toEqual({
+        headline: "OpenAI launches new reasoning model",
+        source: "The Verge",
+      });
     });
   });
 });

@@ -9,6 +9,7 @@ import { createTools, createSimplifiedTools } from "../tools/registry.js";
 import {
   getModel,
   resolveGeminiModel,
+  getConfiguredModelName,
   getFallbackChain,
   isRetriableModelError,
   type FallbackModelDescriptor,
@@ -124,7 +125,12 @@ export class AssistantEngine {
       (memoryContextString ? `\n\n${memoryContextString}` : "");
 
     // 5. Build messages array with security <user_message> tags
-    const previousMessages = history.slice(0, -1);
+    // Only strip the trailing item if it is the current turn's just-saved user message
+    const lastHistoryMsg = history[history.length - 1];
+    const previousMessages =
+      lastHistoryMsg && lastHistoryMsg.role === "user" && lastHistoryMsg.content === userMessage
+        ? history.slice(0, -1)
+        : history;
     const messages: Array<{ role: "user" | "assistant"; content: string }> =
       previousMessages
         .filter((m) => m.role === "user" || m.role === "assistant")
@@ -193,14 +199,45 @@ export class AssistantEngine {
     let responseText = "";
     let tokensUsed: number | undefined;
     const startTime = Date.now();
+    const primaryProvider = env().DEFAULT_LLM_PROVIDER;
+    const primaryModelName = getConfiguredModelName(primaryProvider);
+
+    const runWithGroqSchemaRetry = async (
+      modelToUse: LanguageModel,
+      providerName: string,
+      modelName: string
+    ): Promise<{ text: string; tokensUsed?: number }> => {
+      if (!providerName.toLowerCase().includes("groq")) {
+        return runGeneration(modelToUse);
+      }
+      try {
+        return await runGeneration(modelToUse);
+      } catch (groqErr) {
+        if (isRetriableModelError(groqErr)) {
+          throw groqErr;
+        }
+        logger.warn("groq_retry_with_simpler_schema", {
+          model: modelName,
+          reason: groqErr instanceof Error ? groqErr.message : String(groqErr),
+        });
+        const simplified = createSimplifiedTools({
+          chatId,
+          userId: env().TELEGRAM_ALLOWED_USER_ID,
+          store: this.store,
+          dispatcher: this.dispatcher ?? undefined,
+          turnState,
+        });
+        return runGeneration(modelToUse, simplified);
+      }
+    };
 
     try {
-      const res = await runGeneration(this.model);
+      const res = await runWithGroqSchemaRetry(this.model, primaryProvider, primaryModelName);
       responseText = res.text;
       tokensUsed = res.tokensUsed;
       logger.info("llm_request_completed", {
-        provider: env().DEFAULT_LLM_PROVIDER,
-        model: env().GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+        provider: primaryProvider,
+        model: primaryModelName,
         tokensUsed,
         durationMs: Date.now() - startTime,
         isFallback: false,
@@ -209,8 +246,8 @@ export class AssistantEngine {
       if (this.fallbacks.length > 0 && isRetriableModelError(primaryErr)) {
         const primaryReason = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
         logger.warn("model_failover", {
-          fromProvider: env().DEFAULT_LLM_PROVIDER,
-          fromModel: env().GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+          fromProvider: primaryProvider,
+          fromModel: primaryModelName,
           reason: primaryReason,
         });
 
@@ -225,29 +262,11 @@ export class AssistantEngine {
               model: fallback.modelName,
             });
 
-            let res: { text: string; tokensUsed?: number };
-
-            // Item 5: Groq (Llama) retry / simpler schema resilience
-            if (fallback.provider.toLowerCase().includes("groq")) {
-              try {
-                res = await runGeneration(fallback.model);
-              } catch (groqErr) {
-                logger.warn("groq_retry_with_simpler_schema", {
-                  model: fallback.modelName,
-                  reason: groqErr instanceof Error ? groqErr.message : String(groqErr),
-                });
-                const simplified = createSimplifiedTools({
-                  chatId,
-                  userId: env().TELEGRAM_ALLOWED_USER_ID,
-                  store: this.store,
-                  dispatcher: this.dispatcher ?? undefined,
-                  turnState,
-                });
-                res = await runGeneration(fallback.model, simplified);
-              }
-            } else {
-              res = await runGeneration(fallback.model);
-            }
+            const res = await runWithGroqSchemaRetry(
+              fallback.model,
+              fallback.provider,
+              fallback.modelName
+            );
 
             responseText = `${res.text}\n\n_(⚡ Served via ${fallback.provider} fallback)_`;
             tokensUsed = res.tokensUsed;
@@ -275,20 +294,22 @@ export class AssistantEngine {
         if (!failoverSucceeded) {
           logger.error("all_models_down", {
             error: lastErr instanceof Error ? lastErr.message : String(lastErr),
-            attempted: [env().DEFAULT_LLM_PROVIDER, ...this.fallbacks.map((f) => f.provider)],
+            attempted: [primaryProvider, ...this.fallbacks.map((f) => f.provider)],
           });
           await sendCriticalAlert("all_models_down", lastErr, {
-            attempted: [env().DEFAULT_LLM_PROVIDER, ...this.fallbacks.map((f) => f.provider)],
+            attempted: [primaryProvider, ...this.fallbacks.map((f) => f.provider)],
           });
           throw lastErr;
         }
       } else {
         logger.error("llm_request_failed", {
-          provider: env().DEFAULT_LLM_PROVIDER,
+          provider: primaryProvider,
+          model: primaryModelName,
           error: primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
         });
         await sendCriticalAlert("all_models_down", primaryErr, {
-          provider: env().DEFAULT_LLM_PROVIDER,
+          provider: primaryProvider,
+          model: primaryModelName,
         });
         throw primaryErr;
       }

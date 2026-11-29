@@ -1,13 +1,12 @@
 import type { Context } from "grammy";
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL, env } from "../../config/env.js";
+import { env } from "../../config/env.js";
 import { getDataStore } from "../../db/datastore-provider.js";
 import { getCurrentBriefingTime } from "../../services/scheduler.service.js";
+import { getConfiguredModelName } from "../../services/model.service.js";
 
 export async function handleStatus(ctx: Context): Promise<void> {
   const {
     DEFAULT_LLM_PROVIDER,
-    GEMINI_MODEL,
-    GROQ_MODEL,
     GROQ_API_KEY,
     OPENAI_API_KEY,
     USER_TIMEZONE,
@@ -35,12 +34,7 @@ export async function handleStatus(ctx: Context): Promise<void> {
   const hours = Math.floor(uptimeSeconds / 3600);
   const minutes = Math.floor((uptimeSeconds % 3600) / 60);
 
-  const modelLabel =
-    DEFAULT_LLM_PROVIDER === "openai"
-      ? "gpt-4o"
-      : DEFAULT_LLM_PROVIDER === "groq"
-        ? (GROQ_MODEL ?? DEFAULT_GROQ_MODEL)
-        : (GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL);
+  const modelLabel = getConfiguredModelName(DEFAULT_LLM_PROVIDER);
   const briefingTime = getCurrentBriefingTime();
 
   const groqStatus = GROQ_API_KEY ? "Ready" : "Not Configured";

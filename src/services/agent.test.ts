@@ -583,5 +583,81 @@ describe("AssistantEngine", () => {
       toolCallId: "call_list_reminders",
     });
   });
+
+  it("does not drop an unrelated assistant reply or duplicate userMessage when history does not end with userMessage", async () => {
+    let capturedMessages: any[] = [];
+    const mockModel: LanguageModelV1 = {
+      specificationVersion: "v1",
+      modelId: "mock-model",
+      provider: "mock",
+      defaultObjectGenerationMode: "json",
+      async doGenerate(options: any) {
+        capturedMessages = options.prompt;
+        return {
+          text: "Reply text",
+          finishReason: "stop",
+          usage: { promptTokens: 10, completionTokens: 5 },
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+      async doStream() { throw new Error("Not implemented"); },
+    };
+
+    // Simulate store returning prior context ending with an assistant message
+    // (e.g. concurrent turn saved assistant reply between saveMessage and getContextMessages)
+    vi.spyOn(store, "getContextMessages").mockResolvedValueOnce([
+      { role: "user", content: "Earlier question" },
+      { role: "assistant", content: "Earlier answer" },
+    ]);
+
+    const engine = new AssistantEngine({ store, model: mockModel as any });
+    await engine.reply(12345, "Current question");
+
+    const userMsgs = capturedMessages.filter((m: any) => m.role === "user");
+    const assistantMsgs = capturedMessages.filter((m: any) => m.role === "assistant");
+    expect(assistantMsgs.length).toBe(1);
+    expect(assistantMsgs[0].content[0].text).toBe("Earlier answer");
+    expect(userMsgs.length).toBe(2);
+  });
+
+  it("logs the configured primary model name for non-Gemini providers", async () => {
+    const { env, setEnv } = await import("../config/env.js");
+    const { logger } = await import("../utils/logger.js");
+    const originalEnv = env();
+    setEnv({
+      ...originalEnv,
+      DEFAULT_LLM_PROVIDER: "openai",
+      OPENAI_MODEL: "gpt-4.1-mini",
+    });
+
+    const loggerSpy = vi.spyOn(logger, "info");
+    const mockModel: LanguageModelV1 = {
+      specificationVersion: "v1",
+      modelId: "gpt-4.1-mini",
+      provider: "openai",
+      defaultObjectGenerationMode: "json",
+      async doGenerate() {
+        return {
+          text: "OpenAI reply",
+          finishReason: "stop",
+          usage: { promptTokens: 5, completionTokens: 5 },
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+      async doStream() { throw new Error("Not implemented"); },
+    };
+
+    try {
+      const engine = new AssistantEngine({ store, model: mockModel as any });
+      await engine.reply(12345, "Hello");
+      const completedLog = loggerSpy.mock.calls.find((c) => c[0] === "llm_request_completed");
+      expect(completedLog?.[1]).toMatchObject({
+        provider: "openai",
+        model: "gpt-4.1-mini",
+      });
+    } finally {
+      setEnv(originalEnv);
+    }
+  });
 });
 

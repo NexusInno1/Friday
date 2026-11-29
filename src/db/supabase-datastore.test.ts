@@ -250,3 +250,97 @@ describe("SupabaseDataStore - clearConversation", () => {
     });
   });
 });
+
+describe("SupabaseDataStore - Health Counts & Session Messages", () => {
+  it("getMemoryCount throws when Supabase returns a database error", async () => {
+    const mockQuery: any = {
+      eq: vi.fn().mockReturnThis(),
+      then: (resolve: any) =>
+        Promise.resolve({ count: null, error: { message: "connection timeout" } }).then(resolve),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue(mockQuery),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.getMemoryCount()).rejects.toThrow(/connection timeout/i);
+  });
+
+  it("getMemoryCount filters active memories when userId is provided", async () => {
+    const mockQuery: any = {
+      eq: vi.fn().mockReturnThis(),
+      then: (resolve: any) => Promise.resolve({ count: 7, error: null }).then(resolve),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue(mockQuery),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    const count = await store.getMemoryCount(12345);
+    expect(count).toBe(7);
+    expect(mockQuery.eq).toHaveBeenCalledWith("user_id", 12345);
+    expect(mockQuery.eq).toHaveBeenCalledWith("is_active", true);
+  });
+
+  it("getActiveReminderCount throws when Supabase returns a database error", async () => {
+    const mockQuery: any = {
+      eq: vi.fn().mockReturnThis(),
+      then: (resolve: any) =>
+        Promise.resolve({ count: null, error: { message: "permission denied" } }).then(resolve),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue(mockQuery),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.getActiveReminderCount()).rejects.toThrow(/permission denied/i);
+  });
+
+  it("getSessionMessages retrieves the most recent N messages in chronological order", async () => {
+    const descRows = [
+      { id: "m3", role: "user", content: "Latest", created_at: "2026-11-29T10:03:00Z" },
+      { id: "m2", role: "assistant", content: "Middle", created_at: "2026-11-29T10:02:00Z" },
+    ];
+    const mockQuery: any = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: descRows, error: null }),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue(mockQuery),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    const msgs = await store.getSessionMessages("conv-1", 2);
+
+    expect(mockQuery.order).toHaveBeenCalledWith("created_at", { ascending: false });
+    expect(msgs.map((m) => m.id)).toEqual(["m2", "m3"]);
+  });
+
+  it("markDailyBriefingSent and upsertUserProfile throw when Supabase returns an error", async () => {
+    const mockErrorQuery: any = {
+      eq: vi.fn().mockReturnThis(),
+      then: (resolve: any) =>
+        Promise.resolve({ error: { message: "RLS violation" } }).then(resolve),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockImplementation(() => ({
+        update: vi.fn().mockReturnValue(mockErrorQuery),
+        upsert: vi.fn().mockResolvedValue({ error: { message: "upsert failed" } }),
+      })),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.markDailyBriefingSent(1, "2026-11-29")).rejects.toThrow(/RLS violation/i);
+    await expect(store.upsertUserProfile({ id: 1, briefing_time: "08:00" })).rejects.toThrow(
+      /upsert failed/i
+    );
+  });
+});

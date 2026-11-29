@@ -84,4 +84,25 @@ describe("chunkMessage", () => {
       expect(getOpenCodeFence(chunk)).toBeNull();
     }
   });
+
+  it("never exceeds maxLength even when closing an unclosed code fence", () => {
+    const code = "```ts\n" + "x".repeat(50) + "\n" + "y".repeat(50) + "\n```";
+    const maxLen = 58;
+    const chunks = chunkMessage(code, maxLen);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(maxLen);
+      expect(getOpenCodeFence(chunk)).toBeNull();
+    }
+  });
+
+  it("terminates and makes progress when splitting a code block with a long language tag and tight maxLength", () => {
+    const code = "```typescript\n" + "const value = 1234567890;\n".repeat(4) + "```";
+    const chunks = chunkMessage(code, 25);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(25);
+      expect(getOpenCodeFence(chunk)).toBeNull();
+    }
+  });
 });
