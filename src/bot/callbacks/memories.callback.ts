@@ -2,6 +2,7 @@ import type { Bot } from "grammy";
 import { deleteMemory } from "../../services/memory.service.js";
 import { confirmPendingMemory, rejectPendingMemory } from "../../services/memory-guard.service.js";
 import { getDataStore } from "../../db/datastore-provider.js";
+import { escapeMarkdownText } from "../../utils/sanitize.js";
 
 export function registerMemoryCallbacks(bot: Bot): void {
   // Callback query handler for interactive memory deletion
@@ -43,13 +44,15 @@ export function registerMemoryCallbacks(bot: Bot): void {
         return;
       }
       await ctx.answerCallbackQuery({ text: "Memory confirmed and saved!" });
+      const rawPreview =
+        saved.content.length > 3500 ? `${saved.content.slice(0, 3497)}...` : saved.content;
       await ctx
         .editMessageText(
-          `✅ **Memory Approved & Saved (Source: Web)**\n\n> "${saved.content}"`,
+          `✅ **Memory Approved & Saved (Source: Web)**\n\n> "${escapeMarkdownText(rawPreview)}"`,
           { parse_mode: "Markdown" }
         )
         .catch(async () => {
-          await ctx.editMessageText(`✅ Memory Approved & Saved: ${saved.content}`);
+          await ctx.editMessageText(`✅ Memory Approved & Saved: ${rawPreview}`);
         });
     } catch (err) {
       console.error("[bot:confirm_mem] Error confirming memory:", err);

@@ -83,4 +83,18 @@ describe("Google Generative AI Thought Signature Preservation", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("patches both CJS and ESM @ai-sdk/google bundles with thoughtSignature in contentSchema", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const cjsPaths = [
+      "node_modules/@ai-sdk/google/dist/index.js",
+      "node_modules/@ai-sdk/google/internal/dist/index.js",
+    ];
+    for (const rel of cjsPaths) {
+      const full = path.resolve(process.cwd(), rel);
+      const content = fs.readFileSync(full, "utf8");
+      expect(content).toMatch(/functionCall:[\s\S]{0,120}thoughtSignature:/);
+    }
+  });
 });

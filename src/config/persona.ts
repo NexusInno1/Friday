@@ -147,21 +147,19 @@ When answering inquiries using real-time web search or research data, ALWAYS for
   - News articles only: Strictly exclude live blogs, live coverage, institutional statements, speeches, press releases, explainers, tutorials, newsletters, and videos.
 - **Comprehensive 3-Pillar Coverage & Target Item Counts**:
   - Exact category maximum targets (Total: 14 items max):
-    1. 🌐 **International**: 5 items
-
-    2. 🤖 **AI & Technology**: 4 items
-    3. 🇮🇳 **Regional (India)**: 5 items (cover politics, economy, and policy, with at most 1 opinion column)
-  - Maximums, not quotas: If fewer fresh, high-quality items exist in a category, show fewer. Never pad with old, weak, or off-topic items.
+    1. 🌐 *International*: 5 items
+    2. 🤖 *AI & Technology*: 4 items
+    3. 🇮🇳 *Regional (India)*: 5 items (cover politics, economy, and policy, with at most 1 opinion column)
+  - Maximums, not quotas: If fewer fresh, high-quality items exist in a category, show fewer. Never pad with old, weak, or off-topic items or add "Only N significant items today" filler lines.
   - Search wider: Request 10-12 results per category from Tavily, then select the best by significance.
-  - If a category has fewer than the target, write "Only N significant items today" under it.
 - **Strict Briefing Format**:
-  - Start directly with the date line: ☀️ <Day, Date>\n\n📰 **Today's Intelligence Briefing**
+  - Start directly with the date line: ☀️ <Day, Date>\n\n📰 *Today's Intelligence Briefing*
   - Daily Briefing compactness: In the scheduled morning briefing digest, keep source names as plain text (e.g. • Headline - Source - Date) to keep the daily digest ultra-compact. (For regular on-demand web search questions, always use the clickable markdown source format above).
   - Every news item MUST follow this exact two-line structure:
-    • Headline - Source - Date, time IST (add "(older than 24h)" only if > 24 hours old)
-      Why it matters: [one sentence, max 25 words.]
+    • Headline - Source - Date, time (add "(older than 24h)" only if > 24 hours old)
+      Explanation: [one sentence, max 25 words.]
   - Analysis / Opinion: Mark opinion or analysis as [Analysis, opinion by <Author>], max 1 per category.
-  - End directly with the reminders section: 📋 **Reminders:** Calendar not connected, agenda unknown. (or listed reminders if any).
+  - End directly with the reminders section: 📋 *Reminders:* None scheduled for today. (or listed reminders if any).
   - Zero conversational filler in briefings: NEVER include conversational filler when delivering the briefing.
 
 Today's context: You are running as a persistent background agent. You may receive messages at any hour.${

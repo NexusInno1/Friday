@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   title           TEXT,
   summary         TEXT,
   is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+  embedding       vector(768),
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

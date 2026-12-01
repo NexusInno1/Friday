@@ -15,9 +15,10 @@ for (const relPath of targetFiles) {
   let content = fs.readFileSync(fullPath, 'utf8');
 
   // 1. In contentSchema, allow thoughtSignature and thought_signature on the functionCall part schema
-  // Look for z.object({ functionCall: z.object({ name: z.string(), args: z.unknown() }) })
-  const schemaRegex = /(functionCall:\s*(\w+)\.object\(\{\s*name:\s*(\w+)\.string\(\),\s*args:\s*(\w+)\.unknown\(\)\s*\}\))/;
-  if (schemaRegex.test(content) && !content.includes('thoughtSignature: z2.string().nullish()') && !content.includes('thoughtSignature: z.string().nullish()')) {
+  // Supports both ESM (`z.object` / `z2.object`) and CJS esbuild (`import_zod2.z.object`) references
+  const schemaRegex = /(functionCall:\s*([\w$.]+)\.object\(\{\s*name:\s*[\w$.]+\.string\(\),\s*args:\s*[\w$.]+\.unknown\(\)\s*\}\))/;
+  const alreadyPatchedSchema = /functionCall:\s*[\w$.]+\.object\(\{[\s\S]{0,120}\}\),\s*thoughtSignature:/;
+  if (schemaRegex.test(content) && !alreadyPatchedSchema.test(content)) {
     const match = content.match(schemaRegex);
     const zVar = match[2];
     content = content.replace(

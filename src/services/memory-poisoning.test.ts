@@ -274,4 +274,35 @@ describe("Memory Poisoning Guard", () => {
     const confirmed = await confirmPendingMemory("expired-test-id", store);
     expect(confirmed).toBeNull();
   });
+
+  it("retains pending memory when rememberAction fails transiently so user can retry", async () => {
+    const { registerPendingMemory, getPendingMemory, confirmPendingMemory } = await import(
+      "./memory-guard.service.js"
+    );
+    const id = "retryable-pending-id";
+    registerPendingMemory({
+      id,
+      userId: 100,
+      chatId: 100,
+      content: "Retryable web fact",
+      tags: ["web"],
+      importance: 3,
+      source: "web",
+      createdAt: new Date().toISOString(),
+    });
+
+    const origStoreMemory = store.storeMemory.bind(store);
+    store.storeMemory = async () => {
+      throw new Error("Transient Supabase timeout");
+    };
+
+    await expect(confirmPendingMemory(id, store)).rejects.toThrow("Transient Supabase timeout");
+    expect(getPendingMemory(id)).toBeDefined();
+
+    // Retry once store recovers
+    store.storeMemory = origStoreMemory;
+    const saved = await confirmPendingMemory(id, store);
+    expect(saved?.content).toBe("Retryable web fact");
+    expect(getPendingMemory(id)).toBeUndefined();
+  });
 });

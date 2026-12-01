@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { InMemoryDataStore } from "../db/in-memory-datastore.js";
-import { createTools, createSimplifiedTools } from "./registry.js";
-import { getScheduler } from "../services/scheduler.service.js";
+import { createTools, createSimplifiedTools, webSearchTool, storeMemoryTool } from "./registry.js";
+import { getScheduler, ProactiveScheduler, InMemoryDispatcher } from "../services/scheduler.service.js";
+import { setDataStore } from "../db/datastore-provider.js";
 
 describe("Tool Registry - Scoping & Injection", () => {
   let store: InMemoryDataStore;
@@ -200,6 +201,65 @@ describe("Tool Registry - Scoping & Injection", () => {
 
     const profile = await store.getUserProfile(testUserId);
     expect(profile?.briefing_time).toBe("07:45");
+  });
+
+  it("can be imported in production mode without calling env() before validateEnv()", async () => {
+    const { vi } = await import("vitest");
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevVitest = process.env.VITEST;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.VITEST;
+      vi.resetModules();
+      const mod = await import("./registry.js");
+      expect(mod.webSearchTool).toBeDefined();
+      expect(mod.storeMemoryTool).toBeDefined();
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevVitest === undefined) delete process.env.VITEST;
+      else process.env.VITEST = prevVitest;
+      vi.resetModules();
+    }
+  });
+
+  it("isolates standalone webSearchTool and storeMemoryTool state across calls", async () => {
+    setDataStore(store);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ answer: "ok", results: [] }), { status: 200 })) as any;
+
+    try {
+      await webSearchTool.execute({ query: "latest news" }, { toolCallId: "ws_1", messages: [] });
+      const res = await storeMemoryTool.execute(
+        { content: "User prefers black coffee", tags: ["pref"], importance: 3 },
+        { toolCallId: "sm_1", messages: [] }
+      );
+      expect(res).toEqual({ success: true, stored: "User prefers black coffee" });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("updates an explicitly injected scheduler via set_briefing_time without touching singleton", async () => {
+    const customScheduler = new ProactiveScheduler({
+      store,
+      dispatcher: new InMemoryDispatcher(),
+    });
+    const tools = createTools({
+      chatId: testChatId,
+      userId: testUserId,
+      store,
+      scheduler: customScheduler,
+    });
+
+    const res = await tools.set_briefing_time.execute(
+      { time: "09:30" },
+      { toolCallId: "test_custom_sched", messages: [] }
+    );
+    expect(res.success).toBe(true);
+    expect(customScheduler.getBriefingTime()).toBe("09:30");
+    customScheduler.stop();
   });
 });
 

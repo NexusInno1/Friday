@@ -72,14 +72,10 @@ function getTimezoneOffsetMs(timezone: string, utcMs: number): number {
   return tzAsUtcMs - utcMs;
 }
 
-function getTimeInTimezoneISO(
+function getCalendarPartsInTimezone(
   timezone: string,
-  baseDate: Date,
-  hour: number,
-  minute: number,
-  second: number,
-  ms: number
-): string {
+  baseDate: Date
+): { year: number; month: number; day: number } {
   const dateParts = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
     year: "numeric",
@@ -88,15 +84,66 @@ function getTimeInTimezoneISO(
   }).formatToParts(baseDate);
 
   const dateMap = new Map(dateParts.map((p) => [p.type, p.value]));
-  const year = parseInt(dateMap.get("year")!, 10);
-  const month = parseInt(dateMap.get("month")!, 10);
-  const day = parseInt(dateMap.get("day")!, 10);
+  return {
+    year: parseInt(dateMap.get("year")!, 10),
+    month: parseInt(dateMap.get("month")!, 10),
+    day: parseInt(dateMap.get("day")!, 10),
+  };
+}
 
+function getTimeInTimezoneFromCalendarParts(
+  timezone: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number
+): string {
   const targetLocalAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
   // Two-pass refinement handles DST transitions where targetLocalAsUtcMs and exactUtcMs differ in offset
   const firstPassMs = targetLocalAsUtcMs - getTimezoneOffsetMs(timezone, targetLocalAsUtcMs);
   const exactUtcMs = targetLocalAsUtcMs - getTimezoneOffsetMs(timezone, firstPassMs);
   return new Date(exactUtcMs).toISOString();
+}
+
+function getTimeInTimezoneISO(
+  timezone: string,
+  baseDate: Date,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number
+): string {
+  const { year, month, day } = getCalendarPartsInTimezone(timezone, baseDate);
+  return getTimeInTimezoneFromCalendarParts(timezone, year, month, day, hour, minute, second, ms);
+}
+
+/**
+ * Computes the previous calendar date (YYYY-MM-DD) and target HH:MM ISO timestamp
+ * in the given timezone without assuming every local day is 24 hours (DST-safe).
+ */
+export function getPreviousDateTargetTimeISO(
+  timeStr: string,
+  timezone: string,
+  baseDate: Date = new Date()
+): { dateStr: string; targetIso: string } {
+  const { year, month, day } = getCalendarPartsInTimezone(timezone, baseDate);
+  const [targetHour, targetMinute] = timeStr.split(":").map(Number);
+  const prevUtcDate = new Date(Date.UTC(year, month - 1, day - 1));
+  const dateStr = prevUtcDate.toISOString().slice(0, 10);
+  const targetIso = getTimeInTimezoneFromCalendarParts(
+    timezone,
+    year,
+    month,
+    day - 1,
+    targetHour,
+    targetMinute,
+    0,
+    0
+  );
+  return { dateStr, targetIso };
 }
 
 /**

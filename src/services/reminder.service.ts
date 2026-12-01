@@ -47,12 +47,15 @@ export async function createReminderAction(
     throw new Error("Reminder message cannot be empty.");
   }
 
-  if (params.isRecurring || params.cronExpression) {
-    if (!params.cronExpression || !params.cronExpression.trim()) {
+  const trimmedCron = params.cronExpression?.trim() || null;
+  const isRecurring = Boolean(params.isRecurring || trimmedCron);
+
+  if (isRecurring) {
+    if (!trimmedCron) {
       throw new Error("Recurring reminders require a valid cron expression.");
     }
     try {
-      new Cron(params.cronExpression.trim());
+      new Cron(trimmedCron);
     } catch {
       throw new Error(
         `Invalid cron expression: "${params.cronExpression}". Expected a valid 5-part cron format (e.g. "0 9 * * 1-5").`
@@ -65,8 +68,8 @@ export async function createReminderAction(
     chatId: params.chatId,
     message: params.message.trim(),
     triggerAt: date.toISOString(),
-    isRecurring: params.isRecurring ?? false,
-    cronExpression: params.cronExpression?.trim() ?? null,
+    isRecurring,
+    cronExpression: trimmedCron,
   });
 }
 
@@ -86,7 +89,12 @@ export async function snoozeReminderAction(
   }
 
   const effectiveBase = baseTimeMs ?? Date.now();
-  const newTriggerAt = computeSnoozedTime(reminder.trigger_at, minutes, effectiveBase);
+  // Recurring reminders advance trigger_at to nextRun immediately upon delivery;
+  // snoozing must delay from now rather than pushing the next scheduled occurrence.
+  const anchorTriggerAt = reminder.is_recurring
+    ? new Date(effectiveBase).toISOString()
+    : reminder.trigger_at;
+  const newTriggerAt = computeSnoozedTime(anchorTriggerAt, minutes, effectiveBase);
   const updated = await store.updateReminder(reminderId, {
     trigger_at: newTriggerAt,
     is_completed: false,

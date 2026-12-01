@@ -153,6 +153,27 @@ describe("Empirical Challenger M2: Comprehensive Lifecycle & Service Stress Veri
 
       vi.useRealTimers();
     });
+
+    it("checkMissedBriefing handles 23-hour DST spring-forward day when checking yesterday's briefing", async () => {
+      setEnv({
+        ...env(),
+        USER_TIMEZONE: "America/New_York",
+        BRIEFING_TIME: "23:30",
+        BRIEFING_MISSED_GRACE_PERIOD_MINUTES: 120,
+      });
+
+      // 2026-03-08 is US DST spring forward (23h day). 23:30 EDT on 2026-03-08 = 2026-03-09T03:30:00Z.
+      // At 2026-03-09T04:30:00Z (00:30 EDT on 2026-03-09), 60m have passed since 23:30 on 2026-03-08.
+      vi.setSystemTime(new Date("2026-03-09T04:30:00Z"));
+
+      const success = await scheduler.checkMissedBriefing();
+      expect(success).toBe(true);
+
+      const lastSent = await store.getLastBriefingDate(env().TELEGRAM_ALLOWED_USER_ID);
+      expect(lastSent).toBe("2026-03-08");
+
+      vi.useRealTimers();
+    });
   });
 
   // =========================================================================

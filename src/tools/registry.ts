@@ -13,7 +13,7 @@ import {
   snoozeReminderAction,
   updateBriefingTimeAction,
 } from "../actions/actions.js";
-import { getScheduler } from "../services/scheduler.service.js";
+import { getScheduler, type ProactiveScheduler } from "../services/scheduler.service.js";
 import { registerPendingMemory } from "../services/memory-guard.service.js";
 
 // ─── Shared Schemas ──────────────────────────────────────────────────────────
@@ -92,7 +92,7 @@ export const createReminderStandardParams = z.object({
   cron_expression: z
     .string()
     .optional()
-    .describe("Cron expression for recurring reminders (e.g. '0 9 * * 1' for every Monday at 9am)"),
+    .describe("Cron expression for recurring reminders (e.g. '0 9 * * 1' for every Monday at 9am); providing this automatically makes the reminder recurring"),
 });
 
 export const createReminderSimplifiedParams = z.object({
@@ -140,6 +140,7 @@ export interface ToolContext {
   userId?: number;
   store?: DataStore;
   dispatcher?: { sendMessage(chatId: number, text: string, options?: any): Promise<void> };
+  scheduler?: ProactiveScheduler;
   turnState?: { usedWebSearch: boolean };
 }
 
@@ -321,7 +322,7 @@ function buildStandardTools(context?: ToolContext) {
     execute: async ({ time }) => {
       const result = await updateBriefingTimeAction(time, targetUserId, store);
       try {
-        getScheduler().scheduleBriefingCron(result.time);
+        (context?.scheduler ?? getScheduler()).scheduleBriefingCron(result.time);
       } catch {
         // In isolated environments or test runners where scheduler is not initialized
       }
@@ -373,13 +374,42 @@ export function createTools(context?: ToolContext) {
   return buildStandardTools(context);
 }
 
-// ─── Exported Standalone Tools ───────────────────────────────────────────────
+// ─── Exported Standalone Tools (Lazy-initialized to avoid import-time env() calls) ──
 
-const defaultTools = buildStandardTools();
-export const webSearchTool = defaultTools.web_search;
-export const storeMemoryTool = defaultTools.store_memory;
-export const recallMemoryTool = defaultTools.recall_memory;
-export const setBriefingTimeTool = defaultTools.set_briefing_time;
+export const webSearchTool = tool({
+  description:
+    "Search the web for real-time information, news, current events, facts, or research. " +
+    "When searching for news, current events, or today's briefings, ALWAYS set topic='news' and days=1 to guarantee fresh coverage from the last 24 hours. " +
+    "For comprehensive news requests, search across key pillars (International, Business, AI, and Regional). " +
+    "Synthesize findings into an executive briefing with bold titles and structured bullet points. " +
+    "Never dump raw snippets, unformatted lines, or conversational filler.",
+  parameters: webSearchStandardParams,
+  execute: async (args, execOptions) => buildStandardTools().web_search.execute(args, execOptions),
+});
+
+export const storeMemoryTool = tool({
+  description:
+    "Save an important fact, preference, decision, or note about the user for future reference. " +
+    "Use this when the user shares personal information, preferences, goals, or important details they'd want remembered.",
+  parameters: storeMemoryStandardParams,
+  execute: async (args, execOptions) => buildStandardTools().store_memory.execute(args, execOptions),
+});
+
+export const recallMemoryTool = tool({
+  description:
+    "Search and retrieve memories and facts previously stored about the user. " +
+    "Use this when context about the user's preferences, past decisions, or personal details would be helpful.",
+  parameters: recallMemoryStandardParams,
+  execute: async (args, execOptions) => buildStandardTools().recall_memory.execute(args, execOptions),
+});
+
+export const setBriefingTimeTool = tool({
+  description:
+    "Set or change the daily morning briefing delivery time. " +
+    "Use when the user asks to change, update, or set their morning briefing time (e.g., 'Change my briefing to 8:30 AM').",
+  parameters: setBriefingTimeParams,
+  execute: async (args, execOptions) => buildStandardTools().set_briefing_time.execute(args, execOptions),
+});
 
 // ─── Simplified Tool Suite (Groq / Llama Adapters) ───────────────────────────
 

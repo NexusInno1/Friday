@@ -31,7 +31,10 @@ async function main() {
   // 4. Initialize background scheduler (reminders & daily briefing)
   const scheduler = await initScheduler(bot);
 
-  // Graceful shutdown handler
+  // 5. Start health check server
+  const { app: healthApp, server: healthServer } = startHealthServer();
+
+  // Graceful shutdown handler (after healthServer is created so in-flight HTTP/webhook turns drain cleanly)
   let isShuttingDown = false;
   const handleShutdown = async (signal: string) => {
     if (isShuttingDown) return;
@@ -42,6 +45,18 @@ async function main() {
       if (!envConfig.WEBHOOK_URL) {
         await bot.stop();
       }
+      await new Promise<void>((resolve) => {
+        const forceTimer = setTimeout(() => {
+          console.warn("Shutdown drain timeout reached; closing remaining connections.");
+          resolve();
+        }, 10_000);
+        forceTimer.unref();
+        healthServer.close((err) => {
+          clearTimeout(forceTimer);
+          if (err) console.warn("Error closing health server:", err);
+          resolve();
+        });
+      });
       console.log("👋 FRIDAY shut down safely.");
       process.exit(0);
     } catch (err) {
@@ -52,9 +67,6 @@ async function main() {
 
   process.on("SIGINT", () => void handleShutdown("SIGINT"));
   process.on("SIGTERM", () => void handleShutdown("SIGTERM"));
-
-  // 5. Start health check server
-  const healthApp = startHealthServer();
 
   // 6. Start bot in Webhook or Long Polling mode
   if (envConfig.WEBHOOK_URL) {
@@ -82,6 +94,10 @@ async function main() {
       webhookPath,
       webhookCallback(bot, "express", {
         secretToken: webhookSecret,
+        // Exceed AssistantEngine's 60s timeout and return HTTP 200 on timeout to prevent
+        // Express 4 unhandled rejections and Telegram update replay storms.
+        timeoutMilliseconds: 70_000,
+        onTimeout: "return",
       })
     );
 

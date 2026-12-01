@@ -95,6 +95,7 @@ export const BRIEFING_EXCLUDE_DOMAINS = [
   "quora.com",
   "medium.com",
   "linkedin.com",
+  "inshorts.com",
 ];
 
 export const KNOWN_OUTLET_NAMES: Record<string, string> = {
@@ -292,10 +293,32 @@ export function extractSourceAndCleanHeadline(
   return { headline: clean, source };
 }
 
+const ABBREVIATION_SENTINEL = "\u0001";
+
+function protectAbbreviations(text: string): string {
+  return text
+    // Multi-letter acronyms like U.S., U.K., E.U., U.A.E.
+    .replace(/\b([A-Z])\.([A-Z])\.(?:([A-Z])\.)?/g, (_, a, b, c) =>
+      c ? `${a}${ABBREVIATION_SENTINEL}${b}${ABBREVIATION_SENTINEL}${c}${ABBREVIATION_SENTINEL}` : `${a}${ABBREVIATION_SENTINEL}${b}${ABBREVIATION_SENTINEL}`
+    )
+    // Common titles, months, and abbreviations before capitalized words
+    .replace(
+      /\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|No|Vs|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec|Rs|Inc|Ltd|Corp|Co)\./g,
+      `$1${ABBREVIATION_SENTINEL}`
+    );
+}
+
+function restoreAbbreviations(text: string): string {
+  return text.replaceAll(ABBREVIATION_SENTINEL, ".");
+}
+
 export function buildWhyItMatters(content?: string, headline?: string): string {
   if (!content || !content.trim()) return "";
   let text = content.replace(/[\r\n]+/g, " ").trim();
   text = text.replace(/^(published on|updated on|by|photo:).*?[:–-]\s*/i, "");
+
+  // Strip pipe-delimited markdown table runs (e.g. "| Date | Region | ... | ---|")
+  text = text.replace(/(?:\|[^|]*){2,}\|/g, " ").replace(/\|/g, " ");
 
   // Strip leading markdown headers (#, ##, ###), blockquotes (>), or list bullets (-, *, •)
   text = text.replace(/^[#>*•\-–—\s\d.]+/g, "").trim();
@@ -303,9 +326,9 @@ export function buildWhyItMatters(content?: string, headline?: string): string {
   // Strip tag clouds (e.g. "Transformation,11,Diplomacy,15,Diplomatic Row,6...")
   text = text.replace(/(?:[A-Za-z0-9\s&/'-]+,\s*\d+,\s*){2,}[A-Za-z0-9\s&/'-]+,\s*\d+/g, "");
 
-  // Strip common CMS navigation, editorial notices, and subscription prompts
+  // Strip common CMS navigation, editorial notices, app promos, and subscription prompts
   text = text.replace(
-    /(?:skip to (?:content|main)|open mike|written by:\s*notices|categories:\s*open mike|become a member|subscribe to your choice|sign up for free)[^.]*[.?!]?/gi,
+    /(?:skip to (?:content|main)|open mike|written by:\s*notices|categories:\s*open mike|become a member|subscribe to your choice|sign up for free|for the best experience use[^.]*(?:app|smartphone)|short\s*\/\s*\d{1,2}:\d{2}\s*(?:am|pm)\s+on\s+[^.]*?)[^.]*[.?!]?/gi,
     ""
   );
 
@@ -323,17 +346,23 @@ export function buildWhyItMatters(content?: string, headline?: string): string {
   text = text.replace(/\s+/g, " ").trim();
   if (!text) return "";
 
-  // Split into candidate sentences
-  const rawSentences = text
+  // Split into candidate sentences while preserving abbreviations like "U.S." or "Dr."
+  const protectedText = protectAbbreviations(text);
+  const rawSentences = protectedText
     .split(/(?<=[.?!])\s+(?=[A-Z0-9])/g)
-    .map((s) => s.replace(/^[#>*•\-–—\s\d.]+/g, "").trim())
+    .map((s) =>
+      restoreAbbreviations(s)
+        .replace(/^[#>*•\-–—\s\d.]+/g, "")
+        // Strip newsroom datelines like "OTTAWA—" or "NEW DELHI (Reuters) —"
+        .replace(/^[A-Z]{2,}(?:\s+[A-Z]{2,})*(?:\s*\([^)]+\))?\s*[—–:-]\s*/, "")
+        .trim()
+    )
     .filter((s) => s.length > 0);
 
   let bestSentence = "";
-  for (const s of rawSentences) {
-    const cleanS = s.replace(/^[#>*•\-–—\s\d.]+/g, "").trim();
+  for (const cleanS of rawSentences) {
     const words = cleanS.split(/\s+/).filter(Boolean);
-    // Ignore fragments like "2." or "- NPT member"
+    // Ignore fragments like "2.", "U.S.", or "- NPT member"
     if (words.length < 4) continue;
 
     // Ignore sentence if it merely repeats the headline
@@ -349,7 +378,14 @@ export function buildWhyItMatters(content?: string, headline?: string): string {
 
   const words = bestSentence.split(/\s+/).filter(Boolean);
   if (words.length > 25) {
-    return words.slice(0, 25).join(" ") + "...";
+    const trimmed = words.slice(0, 25);
+    const trailingStopwords = new Set([
+      "a", "an", "the", "and", "or", "but", "of", "in", "to", "for", "with", "on", "at", "as", "by", "from", "that", "which",
+    ]);
+    while (trimmed.length > 15 && trailingStopwords.has(trimmed[trimmed.length - 1].toLowerCase().replace(/[,;:]$/, ""))) {
+      trimmed.pop();
+    }
+    return trimmed.join(" ").replace(/[,;:]+$/, "") + "...";
   }
   return bestSentence;
 }
@@ -391,7 +427,10 @@ export function extractAnalysisAndAuthor(
   return { isAnalysis: true, label: `[Analysis] ` };
 }
 
-export function formatToIST(dateStr?: string | null): { formatted: string; isOlderThan24h: boolean } {
+export function formatToIST(
+  dateStr?: string | null,
+  options?: { compact?: boolean }
+): { formatted: string; isOlderThan24h: boolean } {
   if (!dateStr) return { formatted: "", isOlderThan24h: false };
   const date = new Date(dateStr);
   if (isNaN(date.getTime())) return { formatted: "", isOlderThan24h: false };
@@ -408,10 +447,32 @@ export function formatToIST(dateStr?: string | null): { formatted: string; isOld
     hour12: true,
   });
 
+  const formatted = options?.compact
+    ? `${day} ${month}, ${time}`
+    : `${day} ${month} ${year}, ${time} IST`;
+
   return {
-    formatted: `${day} ${month} ${year}, ${time} IST`,
+    formatted,
     isOlderThan24h,
   };
+}
+
+const HEADLINE_STOPWORDS = new Set([
+  "about", "after", "against", "amid", "between", "could", "during", "from",
+  "have", "here", "into", "mean", "more", "near", "news", "next", "other",
+  "over", "post", "report", "reports", "said", "says", "should", "than",
+  "that", "their", "they", "this", "under", "until", "were", "what", "will",
+  "with", "would",
+]);
+
+function normalizeHeadlineToken(word: string): string {
+  if (word.length > 5 && word.endsWith("ies")) return word.slice(0, -3) + "y";
+  if (word.length > 6 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length > 5 && word.endsWith("ed")) return word.slice(0, -2);
+  if (word.length > 5 && word.endsWith("es")) return word.slice(0, -2);
+  if (word.length > 4 && word.endsWith("s")) return word.slice(0, -1);
+  if (word === "redrawn") return "redraw";
+  return word;
 }
 
 /** Check if two headlines represent the exact same story from different syndicates */
@@ -423,7 +484,8 @@ export function areHeadlinesSimilar(h1: string, h2: string): boolean {
         .replace(/['’]s\b/g, "")
         .replace(/[^a-z0-9\s]/g, " ")
         .split(/\s+/)
-        .map((w) => (w.endsWith("s") && w.length > 4 ? w.slice(0, -1) : w))
+        .filter((w) => w.length > 3 && !HEADLINE_STOPWORDS.has(w))
+        .map(normalizeHeadlineToken)
         .filter((w) => w.length > 3)
     );
   };
@@ -437,6 +499,9 @@ export function areHeadlinesSimilar(h1: string, h2: string): boolean {
   }
   if (common < 2) return false;
   const overlap = common / Math.min(set1.size, set2.size);
+  if (common >= 3) {
+    return overlap >= 0.4;
+  }
   return overlap >= 0.55;
 }
 
@@ -520,12 +585,12 @@ export async function queryTavilyCategory(
   }
 }
 
-export async function fetchCategoryNews(
+async function fetchCategoryCandidates(
   apiKey: string,
   category: BriefingCategory
-): Promise<string> {
+): Promise<ProcessedStory[]> {
   const query = category.query ?? "";
-  if (!query) return "Nothing significant today.";
+  if (!query) return [];
 
   const seenHeadlines: string[] = [];
 
@@ -548,7 +613,7 @@ export async function fetchCategoryNews(
 
       const whyItMatters = buildWhyItMatters(r.content, headline);
       const { isAnalysis, label: analysisLabel } = extractAnalysisAndAuthor(r.title, r.content);
-      const { formatted: istFormatted, isOlderThan24h } = formatToIST(r.published_date);
+      const { formatted: istFormatted, isOlderThan24h } = formatToIST(r.published_date, { compact: true });
       const articleIsOlder = r.published_date ? isOlderThan24h : markOlder;
 
       valid.push({
@@ -569,7 +634,7 @@ export async function fetchCategoryNews(
 
   // 1. Initial query with days = 1 (24h)
   const initialRaw = await queryTavilyCategory(apiKey, query, 1, category.includeDomains);
-  let stories = processCandidates(initialRaw, 26, false);
+  const stories = processCandidates(initialRaw, 26, false);
 
   // 2. Fallback retry with days = 2 if fewer than 2 results found
   if (stories.length < 2) {
@@ -582,16 +647,36 @@ export async function fetchCategoryNews(
     }
   }
 
-  if (stories.length === 0) {
+  stories.sort((a, b) => b.score - a.score);
+  return stories;
+}
+
+function stripTelegramMarkdownChars(value: string): string {
+  return value.replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function formatCategoryStories(
+  stories: ProcessedStory[],
+  category: BriefingCategory,
+  globalSeenHeadlines?: string[]
+): string {
+  const uniqueStories = globalSeenHeadlines
+    ? stories.filter((item) => !globalSeenHeadlines.some((seen) => areHeadlinesSimilar(seen, item.headline)))
+    : stories;
+
+  if (uniqueStories.length === 0) {
     return "Nothing significant today.";
   }
 
-  // Sort by score / significance descending
-  stories.sort((a, b) => b.score - a.score);
-
-  // Select up to target count (e.g. 5 for International & Regional, 4 for Business & AI)
+  // Select up to target count (e.g. 5 for International & Regional, 4 for AI)
   const targetCount = category.count ?? 4;
-  const selected = stories.slice(0, targetCount);
+  const selected = uniqueStories.slice(0, targetCount);
+
+  if (globalSeenHeadlines) {
+    for (const item of selected) {
+      globalSeenHeadlines.push(item.headline);
+    }
+  }
 
   // Enforce max 1 [Analysis] item per category
   let analysisCount = 0;
@@ -605,11 +690,15 @@ export async function fetchCategoryNews(
         analysisCount++;
       }
     }
-    const cleanHeadline = item.headline.replace(/^\[Analysis(?:,[^\]]+)?\]\s*/i, "").trim();
+    const safePrefix = headlinePrefix ? `${stripTelegramMarkdownChars(headlinePrefix)} ` : "";
+    const cleanHeadline = stripTelegramMarkdownChars(
+      item.headline.replace(/^\[Analysis(?:,[^\]]+)?\]\s*/i, "")
+    );
+    const safeSource = stripTelegramMarkdownChars(item.source);
     const tagOlderThan24h = item.isOlderThan24h ? " (older than 24h)" : "";
     const datePart = item.istFormatted ? ` - ${item.istFormatted}${tagOlderThan24h}` : "";
-    const line1 = `• ${headlinePrefix}${cleanHeadline} - ${item.source}${datePart}`;
-    const line2 = item.whyItMatters ? `  Why it matters: ${item.whyItMatters}` : "";
+    const line1 = `• ${safePrefix}${cleanHeadline} - ${safeSource}${datePart}`;
+    const line2 = item.whyItMatters ? `  Explanation: ${item.whyItMatters}` : "";
 
     // Keep URL and metadata logged for verification
     console.log(`[briefing:verified] ${cleanHeadline} | ${item.url} | ${item.publishedDate}`);
@@ -617,11 +706,15 @@ export async function fetchCategoryNews(
     bullets.push(line2 ? `${line1}\n${line2}` : line1);
   }
 
-  if (selected.length < targetCount) {
-    bullets.push(`Only ${selected.length} significant items today`);
-  }
-
   return bullets.join("\n\n");
+}
+
+export async function fetchCategoryNews(
+  apiKey: string,
+  category: BriefingCategory
+): Promise<string> {
+  const stories = await fetchCategoryCandidates(apiKey, category);
+  return formatCategoryStories(stories, category);
 }
 
 export async function fetchBriefingSnapshot(_ownerTimezone: string): Promise<string | null> {
@@ -631,17 +724,18 @@ export async function fetchBriefingSnapshot(_ownerTimezone: string): Promise<str
   }
 
   const results = await Promise.allSettled(
-    BRIEFING_CATEGORIES.map((cat) => fetchCategoryNews(TAVILY_API_KEY, cat))
+    BRIEFING_CATEGORIES.map((cat) => fetchCategoryCandidates(TAVILY_API_KEY, cat))
   );
 
+  const globalSeenHeadlines: string[] = [];
   const sections: string[] = [];
   for (let i = 0; i < BRIEFING_CATEGORIES.length; i++) {
     const cat = BRIEFING_CATEGORIES[i];
     const result = results[i];
-    const bullets =
-      result.status === "fulfilled" && result.value.trim() ? result.value.trim() : "Nothing significant today.";
+    const stories = result.status === "fulfilled" ? result.value : [];
+    const bullets = formatCategoryStories(stories, cat, globalSeenHeadlines);
     if (bullets && bullets !== "Nothing significant today.") {
-      sections.push(`${cat.emoji} **${cat.label ?? cat.category}**\n${bullets}`);
+      sections.push(`${cat.emoji} *${cat.label ?? cat.category}*\n${bullets}`);
     }
   }
 

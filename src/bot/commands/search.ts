@@ -1,12 +1,10 @@
 import type { Context } from "grammy";
-import { webSearchTool } from "../../tools/registry.js";
-
-function escapeMarkdownText(text: string): string {
-  return text.replace(/([_*[\]`])/g, "\\$1");
-}
+import { webSearchAction } from "../../services/research.service.js";
+import { chunkMessage } from "../../utils/chunk.js";
+import { escapeMarkdownText, escapeMarkdownUrl } from "../../utils/sanitize.js";
 
 function cleanTitle(title: string): string {
-  return title.replace(/[[\]]/g, "").trim();
+  return escapeMarkdownText(title.replace(/[[\]]/g, "").trim());
 }
 
 export async function handleSearch(ctx: Context): Promise<void> {
@@ -20,13 +18,10 @@ export async function handleSearch(ctx: Context): Promise<void> {
     return;
   }
 
-  await ctx.replyWithChatAction("typing");
+  await ctx.replyWithChatAction("typing").catch(() => {});
 
   try {
-    const result = await webSearchTool.execute(
-      { query: query.trim(), max_results: 3 },
-      { toolCallId: "direct_search", messages: [] }
-    );
+    const result = await webSearchAction(query.trim(), { maxResults: 3 });
 
     const safeQuery = escapeMarkdownText(query.trim());
     let response = `🔍 **Search Results for:** _${safeQuery}_\n\n`;
@@ -39,23 +34,27 @@ export async function handleSearch(ctx: Context): Promise<void> {
       response += `**Sources**:\n`;
       for (const item of result.results) {
         const title = cleanTitle(item.title) || "Source";
+        const safeUrl = escapeMarkdownUrl(item.url);
         const snippet = escapeMarkdownText(item.snippet);
-        response += `• [${title}](${item.url})\n  ${snippet}\n\n`;
+        response += `• [${title}](${safeUrl})\n  ${snippet}\n\n`;
       }
     } else {
       response += "No direct results found.";
     }
 
-    await ctx
-      .reply(response, {
-        parse_mode: "Markdown",
-        link_preview_options: { is_disabled: true },
-      })
-      .catch(async () => {
-        await ctx.reply(response, {
+    const chunks = chunkMessage(response.trim(), 4000);
+    for (const chunk of chunks) {
+      await ctx
+        .reply(chunk, {
+          parse_mode: "Markdown",
           link_preview_options: { is_disabled: true },
+        })
+        .catch(async () => {
+          await ctx.reply(chunk, {
+            link_preview_options: { is_disabled: true },
+          });
         });
-      });
+    }
   } catch (error) {
     await ctx.reply(
       `⚠️ Search failed: ${error instanceof Error ? error.message : "Unknown error"}`

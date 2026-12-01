@@ -1,3 +1,4 @@
+import type { Server } from "node:http";
 import express from "express";
 import { env } from "./config/env.js";
 import { getDataStore } from "./db/datastore-provider.js";
@@ -78,10 +79,15 @@ export function createHealthApp(store?: DataStore): express.Express {
   return app;
 }
 
+export interface HealthServerHandle {
+  app: express.Express;
+  server: Server;
+}
+
 /**
  * Starts the HTTP server for Railway / cloud health checks.
  */
-export function startHealthServer(options?: { store?: DataStore; port?: number }): express.Express {
+export function startHealthServer(options?: { store?: DataStore; port?: number }): HealthServerHandle {
   const app = createHealthApp(options?.store);
   const port = options?.port ?? env().HEALTH_PORT;
 
@@ -99,5 +105,5 @@ export function startHealthServer(options?: { store?: DataStore; port?: number }
     }
   });
 
-  return app;
+  return { app, server };
 }

@@ -2,10 +2,7 @@ import type { Context } from "grammy";
 import { InlineKeyboard } from "grammy";
 import { listMemories, searchMemories } from "../../services/memory.service.js";
 import { env } from "../../config/env.js";
-
-function escapeMarkdownText(text: string): string {
-  return text.replace(/([_*[\]`])/g, "\\$1");
-}
+import { escapeMarkdownText } from "../../utils/sanitize.js";
 
 export async function handleMemories(ctx: Context): Promise<void> {
   const { USER_TIMEZONE } = env();
@@ -54,12 +51,18 @@ export async function handleMemories(ctx: Context): Promise<void> {
           })
         : "";
 
-      const tagsBadge = mem.tags && mem.tags.length > 0 ? ` [${mem.tags.join(", ")}]` : "";
+      const rawTagsBadge = mem.tags && mem.tags.length > 0 ? ` [${mem.tags.join(", ")}]` : "";
+      const escapedTagsBadge =
+        mem.tags && mem.tags.length > 0
+          ? ` [${mem.tags.map(escapeMarkdownText).join(", ")}]`
+          : "";
       const dateSuffix = dateStr ? `  📅 Saved: \`${dateStr}\`` : "";
       const keyboard = new InlineKeyboard().text("❌ Delete", `memory:delete:${mem.id}`);
 
-      const escapedContent = escapeMarkdownText(mem.content);
-      const text = `• **${escapedContent}**${tagsBadge}\n${dateSuffix}`;
+      const rawPreview =
+        mem.content.length > 3500 ? `${mem.content.slice(0, 3497)}...` : mem.content;
+      const escapedContent = escapeMarkdownText(rawPreview);
+      const text = `• **${escapedContent}**${escapedTagsBadge}\n${dateSuffix}`;
 
       await ctx
         .reply(text, {
@@ -67,7 +70,7 @@ export async function handleMemories(ctx: Context): Promise<void> {
           reply_markup: keyboard,
         })
         .catch(async () => {
-          await ctx.reply(`• ${mem.content}${tagsBadge}\n  Saved: ${dateStr}`, {
+          await ctx.reply(`• ${rawPreview}${rawTagsBadge}\n  Saved: ${dateStr}`, {
             reply_markup: keyboard,
           });
         });

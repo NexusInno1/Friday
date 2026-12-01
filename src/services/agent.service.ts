@@ -8,6 +8,7 @@ import { recallMemoriesAction } from "../actions/actions.js";
 import { createTools, createSimplifiedTools } from "../tools/registry.js";
 import {
   getModel,
+  getEffectiveProvider,
   resolveGeminiModel,
   getConfiguredModelName,
   getFallbackChain,
@@ -17,8 +18,8 @@ import {
 import { maybeAutoTitleSession } from "./session.service.js";
 import { logger } from "../utils/logger.js";
 import { sendCriticalAlert } from "./alert.service.js";
-import { checkAndIncrementUsage } from "./cost-tracker.service.js";
-import type { NotificationDispatcher } from "./scheduler.service.js";
+import { checkAndIncrementUsage, recordUsage } from "./cost-tracker.service.js";
+import type { NotificationDispatcher, ProactiveScheduler } from "./scheduler.service.js";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_STEPS = 10;
@@ -27,9 +28,17 @@ export { getModel, resolveGeminiModel, getFallbackChain, isRetriableModelError, 
 
 /**
  * Strips delimiter breakout tags from user-provided content before prompt interpolation.
+ * Loops until fixed point so nested tags cannot reconstruct a delimiter.
  */
 export function sanitizeUserContent(content: string): string {
-  return content.replace(/<\s*\/?\s*user_message(?:\s+[^>]*)?>/gi, "");
+  let current = content;
+  const tagRegex = /<\s*\/?\s*user_message(?:\s+[^>]*)?>/gi;
+  while (true) {
+    const next = current.replace(tagRegex, "");
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 export interface AssistantEngineOptions {
@@ -39,6 +48,7 @@ export interface AssistantEngineOptions {
   maxSteps?: number;
   timeoutMs?: number;
   dispatcher?: NotificationDispatcher;
+  scheduler?: ProactiveScheduler;
 }
 
 /**
@@ -59,18 +69,26 @@ export class AssistantEngine {
   private maxSteps: number;
   private timeoutMs: number;
   private dispatcher: NotificationDispatcher | null = null;
+  private scheduler: ProactiveScheduler | null = null;
+  private hasInjectedModel: boolean;
 
   constructor(options: AssistantEngineOptions = {}) {
     this.store = options.store ?? getDataStore();
+    this.hasInjectedModel = Boolean(options.model);
     this.model = options.model ?? getModel();
     this.fallbacks = options.fallbacks ?? getFallbackChain();
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.dispatcher = options.dispatcher ?? null;
+    this.scheduler = options.scheduler ?? null;
   }
 
   setDispatcher(dispatcher: NotificationDispatcher): void {
     this.dispatcher = dispatcher;
+  }
+
+  setScheduler(scheduler: ProactiveScheduler): void {
+    this.scheduler = scheduler;
   }
 
   /**
@@ -125,11 +143,17 @@ export class AssistantEngine {
       (memoryContextString ? `\n\n${memoryContextString}` : "");
 
     // 5. Build messages array with security <user_message> tags
-    // Only strip the trailing item if it is the current turn's just-saved user message
-    const lastHistoryMsg = history[history.length - 1];
+    // Strip only the current turn's just-saved user message (findLastIndex handles concurrent messages)
+    let currentMsgIndex = -1;
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i].role === "user" && history[i].content === userMessage) {
+        currentMsgIndex = i;
+        break;
+      }
+    }
     const previousMessages =
-      lastHistoryMsg && lastHistoryMsg.role === "user" && lastHistoryMsg.content === userMessage
-        ? history.slice(0, -1)
+      currentMsgIndex >= 0
+        ? history.filter((_, idx) => idx !== currentMsgIndex)
         : history;
     const messages: Array<{ role: "user" | "assistant"; content: string }> =
       previousMessages
@@ -150,19 +174,28 @@ export class AssistantEngine {
       userId: env().TELEGRAM_ALLOWED_USER_ID,
       store: this.store,
       dispatcher: this.dispatcher ?? undefined,
+      scheduler: this.scheduler ?? undefined,
       turnState,
     });
 
     // 7. Generation executor with cancelable timeout controller
+    let llmCallAttempt = 0;
     const runGeneration = async (
       modelToUse: LanguageModel,
       toolsToUse: any = scopedTools
     ): Promise<{ text: string; tokensUsed?: number }> => {
+      if (llmCallAttempt > 0) {
+        // Retry / failover invocation uses an additional LLM request beyond the initial turn quota check
+        await recordUsage("llm", 1);
+      }
+      llmCallAttempt++;
+
       const abortController = new AbortController();
       const timeoutId = setTimeout(() => {
         abortController.abort(new Error(`LLM response timed out after ${this.timeoutMs / 1000}s`));
       }, this.timeoutMs);
 
+      let stepIndex = 0;
       try {
         const result = await generateText({
           model: modelToUse,
@@ -175,6 +208,11 @@ export class AssistantEngine {
           maxSteps: this.maxSteps,
           abortSignal: abortController.signal,
           onStepFinish: (step) => {
+            if (stepIndex > 0) {
+              // Each additional tool-loop step executes another LLM call
+              void recordUsage("llm", 1);
+            }
+            stepIndex++;
             if (step.toolCalls && step.toolCalls.length > 0) {
               for (const tc of step.toolCalls) {
                 logger.info("tool_call", {
@@ -199,7 +237,9 @@ export class AssistantEngine {
     let responseText = "";
     let tokensUsed: number | undefined;
     const startTime = Date.now();
-    const primaryProvider = env().DEFAULT_LLM_PROVIDER;
+    const primaryProvider = this.hasInjectedModel
+      ? env().DEFAULT_LLM_PROVIDER
+      : getEffectiveProvider();
     const primaryModelName = getConfiguredModelName(primaryProvider);
 
     const runWithGroqSchemaRetry = async (
@@ -225,6 +265,7 @@ export class AssistantEngine {
           userId: env().TELEGRAM_ALLOWED_USER_ID,
           store: this.store,
           dispatcher: this.dispatcher ?? undefined,
+          scheduler: this.scheduler ?? undefined,
           turnState,
         });
         return runGeneration(modelToUse, simplified);

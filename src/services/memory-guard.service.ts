@@ -16,6 +16,7 @@ export interface PendingMemory {
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 const _pendingMemories = new Map<string, PendingMemory>();
+const _inFlightConfirmations = new Set<string>();
 
 function pruneExpiredMemories(): void {
   const now = Date.now();
@@ -47,24 +48,32 @@ export function getPendingMemory(id: string): PendingMemory | undefined {
 
 export function clearPendingMemories(): void {
   _pendingMemories.clear();
+  _inFlightConfirmations.clear();
 }
 
 export async function confirmPendingMemory(
   id: string,
   store: DataStore
 ): Promise<Memory | null> {
+  if (_inFlightConfirmations.has(id)) return null;
   const pending = getPendingMemory(id);
   if (!pending) return null;
 
-  _pendingMemories.delete(id);
-  return rememberAction(
-    pending.content,
-    pending.tags,
-    pending.importance,
-    store,
-    pending.userId,
-    "web"
-  );
+  _inFlightConfirmations.add(id);
+  try {
+    const saved = await rememberAction(
+      pending.content,
+      pending.tags,
+      pending.importance,
+      store,
+      pending.userId,
+      "web"
+    );
+    _pendingMemories.delete(id);
+    return saved;
+  } finally {
+    _inFlightConfirmations.delete(id);
+  }
 }
 
 export function rejectPendingMemory(id: string): boolean {

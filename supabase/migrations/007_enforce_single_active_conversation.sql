@@ -17,7 +17,8 @@ WHERE id IN (
   SELECT id FROM ranked_active WHERE rn > 1
 );
 
--- 2. Partial unique index ensuring only one active conversation per chat
+-- 2. Replace any legacy duplicate partial unique index and ensure oneactiveconv exists
+DROP INDEX IF EXISTS one_active_conv;
 CREATE UNIQUE INDEX IF NOT EXISTS oneactiveconv
   ON conversations (telegram_chat_id)
   WHERE is_active = true;

@@ -3,8 +3,10 @@ import {
   isLowQualityTitle,
   buildWhyItMatters,
   extractSourceAndCleanHeadline,
+  areHeadlinesSimilar,
   queryTavilyCategory,
   fetchCategoryNews,
+  fetchBriefingSnapshot,
   BRIEFING_CATEGORIES,
 } from "./briefing.service.js";
 import { env, setEnv } from "../config/env.js";
@@ -158,6 +160,37 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
       const summary = buildWhyItMatters(rawContent, headline);
       expect(summary).toBe("");
     });
+
+    it("strips markdown tables and avoids outputting table headers or lone abbreviations", () => {
+      const tableOnly = "| Date | Region | Event | Why it matters | ---| | Nov.";
+      expect(buildWhyItMatters(tableOnly)).toBe("");
+
+      const mixedTable = "| Date | Region | Event | ---| | Q4 |. Central banks signaled slower rate cuts into next year.";
+      expect(buildWhyItMatters(mixedTable)).toBe("Central banks signaled slower rate cuts into next year.");
+    });
+
+    it("preserves U.S./Dr. abbreviations without splitting into broken fragments", () => {
+      const raw = "U.S. officials finalized bilateral tariff exemptions on semiconductor equipment.";
+      expect(buildWhyItMatters(raw)).toBe(raw);
+    });
+
+    it("strips app-install promos and newsroom datelines", () => {
+      const promo =
+        "For the best experience use inshorts app on your smartphone. # Google: AI self-improvement is accelerating Gemini's progress. short / 01:36 pm on Monday, 30 Nov.";
+      expect(buildWhyItMatters(promo, "Google: AI self-improvement is accelerating Gemini's progress")).toBe("");
+
+      const dateline = "OTTAWA—Canada's economy grew 2.2% in the third quarter on stronger household spending.";
+      expect(buildWhyItMatters(dateline)).toBe("Canada's economy grew 2.2% in the third quarter on stronger household spending.");
+    });
+
+    it("excludes inshorts.com aggregator URLs", () => {
+      expect(
+        isLowQualityTitle(
+          "Google: AI self-improvement is accelerating Gemini's progress - Inshorts",
+          "https://inshorts.com/en/news/google-ai-self-improvement"
+        )
+      ).toBe(true);
+    });
   });
 
   describe("queryTavilyCategory", () => {
@@ -206,7 +239,7 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
       setEnv(currentEnv);
     });
 
-    it("formats 'Why it matters:' strictly on a new line after the headline", async () => {
+    it("formats 'Explanation:' strictly on a new line after the headline", async () => {
       globalThis.fetch = vi.fn().mockImplementation(async () => {
         return {
           ok: true,
@@ -228,9 +261,9 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
       const result = await fetchCategoryNews("test_key", category);
 
       expect(result).toContain("• India and France sign defense pact - The Hindu");
-      expect(result).toMatch(/\n  Why it matters: Both nations agreed/);
-      // Ensure 'Why it matters:' is NOT on the same line as the timestamp
-      expect(result).not.toMatch(/IST[ \t]+Why it matters:/);
+      expect(result).toMatch(/\n  Explanation: Both nations agreed/);
+      // Ensure 'Explanation:' is NOT on the same line as the timestamp
+      expect(result).not.toMatch(/(?:AM|PM|IST)[ \t]+Explanation:/);
     });
 
     it("does not falsely tag articles from today as '(older than 24h)' during fallback query", async () => {
@@ -280,6 +313,113 @@ describe("Briefing Service - Quality & Sourcing Enhancements", () => {
         headline: "OpenAI launches new reasoning model",
         source: "The Verge",
       });
+    });
+
+    it("deduplicates paraphrased stories on the same event within a category", () => {
+      expect(
+        areHeadlinesSimilar(
+          "Google: AI self-improvement is accelerating Gemini's progress",
+          "Google Says Self-Improvement Driving AI Advances"
+        )
+      ).toBe(true);
+      expect(
+        areHeadlinesSimilar(
+          "Anthropic is pausing the release of advanced AI models to improve safety",
+          "Anthropic delays next AI model pretraining until January, Amodei says in new safety post"
+        )
+      ).toBe(true);
+      expect(
+        areHeadlinesSimilar(
+          "A bigger Parliament, redrawn voting boundaries: What Modi's plan could mean for India",
+          "Delimitation bill: Narendra Modi revives bill to redraw India's electoral map and increase number of seats in parliament"
+        )
+      ).toBe(true);
+      expect(
+        areHeadlinesSimilar(
+          "India's economy expands 7.9% in the second quarter, beating estimates",
+          "FAI Annual Seminar 2026 Focuses on Fertiliser Self-Reliance"
+        )
+      ).toBe(false);
+    });
+
+    it("deduplicates identical or paraphrased stories across categories in fetchBriefingSnapshot", async () => {
+      const nowIso = new Date().toISOString();
+      globalThis.fetch = vi.fn().mockImplementation(async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        if (body.query.includes("world news")) {
+          return {
+            ok: true,
+            json: async () => ({
+              results: [
+                {
+                  title: "US and India finalize major bilateral trade agreement - Reuters",
+                  url: "https://reuters.com/us-india-trade",
+                  published_date: nowIso,
+                  content: "Negotiators signed the tariff reduction agreement on Monday.",
+                  score: 0.95,
+                },
+              ],
+            }),
+          };
+        }
+        if (body.query.includes("India national news")) {
+          return {
+            ok: true,
+            json: async () => ({
+              results: [
+                {
+                  title: "India and US finalize bilateral trade agreement in New Delhi - The Hindu",
+                  url: "https://thehindu.com/india-us-trade",
+                  published_date: nowIso,
+                  content: "Both governments confirmed staged customs reductions.",
+                  score: 0.92,
+                },
+                {
+                  title: "India's economy expands 7.9% in the second quarter beating estimates - CNBC",
+                  url: "https://cnbc.com/india-gdp",
+                  published_date: nowIso,
+                  content: "Growth was driven by financial and technology services.",
+                  score: 0.9,
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ results: [] }) };
+      });
+
+      const snapshot = await fetchBriefingSnapshot("Asia/Kolkata");
+      expect(snapshot).not.toBeNull();
+      // Trade deal appears in International once, not repeated in Regional (India)
+      const tradeMatches = snapshot?.match(/bilateral trade agreement/gi) ?? [];
+      expect(tradeMatches.length).toBe(1);
+      expect(snapshot).toContain("India's economy expands 7.9%");
+    });
+
+    it("formats compact timestamps without redundant year/IST and strips stray markdown chars from headlines", async () => {
+      const nowIso = new Date().toISOString();
+      globalThis.fetch = vi.fn().mockImplementation(async () => ({
+        ok: true,
+        json: async () => ({
+          results: [
+            {
+              title: "*Exclusive* Tech _Summit_ Announces `New` Chips - Reuters",
+              url: "https://reuters.com/tech-summit",
+              published_date: nowIso,
+              content: "Chipmakers unveiled next-generation accelerators for enterprise data centers.",
+              score: 0.95,
+            },
+          ],
+        }),
+      }));
+
+      const category = BRIEFING_CATEGORIES.find((c) => c.category === "AI & Technology")!;
+      const result = await fetchCategoryNews("test_key", category);
+
+      expect(result).toContain("• Exclusive Tech Summit Announces New Chips - Reuters - ");
+      expect(result).toMatch(/\d{1,2}\s[A-Z][a-z]{2},\s\d{2}:\d{2}\s(?:AM|PM)/);
+      expect(result).not.toMatch(/20\d{2},\s\d{2}:\d{2}\s(?:AM|PM)\sIST/);
+      expect(result).not.toContain("significant items today");
     });
   });
 });

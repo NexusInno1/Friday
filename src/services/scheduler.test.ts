@@ -216,7 +216,7 @@ describe("ProactiveScheduler", () => {
       try {
         const snapshot = await fetchBriefingSnapshot("Asia/Kolkata");
         expect(snapshot).not.toBeNull();
-        expect(snapshot).toContain("🌐 **International**");
+        expect(snapshot).toContain("🌐 *International*");
         expect(snapshot).toContain("Global Summit Reaches Historic Treaty");
       } finally {
         globalThis.fetch = originalFetch;
@@ -229,7 +229,6 @@ describe("ProactiveScheduler", () => {
       expect(categoryLabels).not.toContain("Sports");
       expect(categoryLabels).toEqual([
         "International",
-
         "AI & Technology",
         "Regional (India)",
       ]);
@@ -239,7 +238,6 @@ describe("ProactiveScheduler", () => {
       const counts = BRIEFING_CATEGORIES.map((c) => ({ label: c.label, count: c.count }));
       expect(counts).toEqual([
         { label: "International", count: 5 },
-
         { label: "AI & Technology", count: 4 },
         { label: "Regional (India)", count: 5 },
       ]);
@@ -247,7 +245,7 @@ describe("ProactiveScheduler", () => {
       expect(total).toBe(14);
     });
 
-    it("appends 'Only N significant items today' when category has fewer items than target", async () => {
+    it("omits noisy 'Only N significant items today' footnote when category has fewer items than target", async () => {
       const current = env();
       setEnv({ ...current, TAVILY_API_KEY: "test_live_key" });
       const originalFetch = globalThis.fetch;
@@ -269,7 +267,8 @@ describe("ProactiveScheduler", () => {
       try {
         const snapshot = await fetchBriefingSnapshot("Asia/Kolkata");
         expect(snapshot).not.toBeNull();
-        expect(snapshot).toContain("Only 1 significant items today");
+        expect(snapshot).toContain("Major International Treaty Signed in Geneva");
+        expect(snapshot).not.toContain("significant items today");
       } finally {
         globalThis.fetch = originalFetch;
         setEnv(current);
@@ -429,7 +428,7 @@ describe("ProactiveScheduler", () => {
       }
     });
 
-    it("verifies sendDailyBriefing states calendar not connected and omits closing chatbot filler", async () => {
+    it("verifies sendDailyBriefing formats headers for Telegram Markdown and omits calendar/filler noise", async () => {
       const current = env();
       setEnv({ ...current, TAVILY_API_KEY: "test_live_key" });
       const originalFetch = globalThis.fetch;
@@ -448,11 +447,11 @@ describe("ProactiveScheduler", () => {
         expect(dispatcher.dispatched.length).toBe(1);
         const text = dispatcher.dispatched[0].text;
 
-        // Calendar check
-        expect(text).toContain("Calendar not connected, agenda unknown.");
+        expect(text).toContain("📋 *Reminders:* None scheduled for today.");
+        expect(text).not.toContain("Calendar not connected");
         expect(text).not.toContain("Clear agenda!");
         expect(text).not.toContain("Good Morning");
-        expect(text).toContain("Today's Intelligence Briefing");
+        expect(text).toContain("📰 *Today's Intelligence Briefing*");
 
         // Chatbot filler removed
         expect(text).not.toContain("Online and ready");
@@ -515,7 +514,7 @@ describe("ProactiveScheduler", () => {
         expect(snapshot).not.toBeNull();
         expect(snapshot).not.toMatch(/https?:\/\//);
         expect(snapshot).not.toMatch(/\[.*?\]\(.*?\)/);
-        expect(snapshot).toContain("Why it matters:");
+        expect(snapshot).toContain("Explanation:");
       } finally {
         globalThis.fetch = originalFetch;
         setEnv(current);

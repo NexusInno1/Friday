@@ -38,3 +38,17 @@ export function redactSecrets(text: string): string {
 export function escapeSqlWildcards(input: string): string {
   return input.replace(/[%_\\]/g, "\\$&");
 }
+
+/**
+ * Escapes Telegram Legacy Markdown special characters outside code spans.
+ */
+export function escapeMarkdownText(text: string): string {
+  return text.replace(/([_*[\]`])/g, "\\$1");
+}
+
+/**
+ * Encodes parentheses inside Markdown link URLs so `[title](url)` stays valid in Telegram.
+ */
+export function escapeMarkdownUrl(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}

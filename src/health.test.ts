@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createHealthApp } from "./health.js";
+import { createHealthApp, startHealthServer } from "./health.js";
 import { InMemoryDataStore } from "./db/in-memory-datastore.js";
 import type { Express } from "express";
 
@@ -135,6 +135,15 @@ describe("Health Server Endpoints", () => {
         code: "MALFORMED_JSON",
         message: "Request body contains invalid JSON.",
       },
+    });
+  });
+
+  it("startHealthServer returns both app and closable http.Server handle", async () => {
+    const handle = startHealthServer({ store: new InMemoryDataStore(), port: 0 });
+    expect(handle.app).toBeDefined();
+    expect(handle.server).toBeDefined();
+    await new Promise<void>((resolve, reject) => {
+      handle.server.close((err) => (err ? reject(err) : resolve()));
     });
   });
 });

@@ -32,9 +32,10 @@ export function createBot(options: BotFactoryOptions = {}): Bot {
   const engine = options.assistantEngine ?? getAssistantEngine();
   const scheduler = options.scheduler ?? getScheduler();
 
-  // Wire dispatcher to engine so interactive confirmations (e.g. memory guard) reach Telegram
+  // Wire dispatcher and scheduler to engine so interactive confirmations and briefing updates stay aligned
   const dispatcher = new TelegramDispatcher(bot);
   engine.setDispatcher(dispatcher);
+  engine.setScheduler(scheduler);
 
   // Global error boundary
   bot.catch(errorHandler);

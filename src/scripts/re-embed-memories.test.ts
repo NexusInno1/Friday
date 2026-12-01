@@ -200,4 +200,44 @@ describe("reembedAllMemories Migration", () => {
       if (fs.existsSync(stateFile)) fs.unlinkSync(stateFile);
     }
   });
+
+  it("still persists state file checkpoint when nullifying a failed embedding throws", async () => {
+    const tmpDir = os.tmpdir();
+    const stateFile = path.join(tmpDir, `test-state-${Date.now()}-4.json`);
+    let count = 0;
+    const partialEmbedder = vi.fn().mockImplementation(async () => {
+      count++;
+      if (count > 2) throw new Error("Embedding service down");
+      return [0.7, 0.7, 0.7];
+    });
+
+    const origUpdate = store.updateMemoryEmbedding.bind(store);
+    store.updateMemoryEmbedding = async (id, embedding) => {
+      if (embedding === null) {
+        throw new Error("DB transient write failure during rollback");
+      }
+      return origUpdate(id, embedding);
+    };
+
+    try {
+      const result = await reembedAllMemories({
+        store,
+        userId: 100,
+        batchSize: 5,
+        maxRetries: 1,
+        retryDelayMs: 0,
+        embeddingGenerator: partialEmbedder,
+        stateFilePath: stateFile,
+        targetModel: "test-model-v2",
+      });
+
+      expect(result.reembedded).toBe(2);
+      expect(result.failed).toBe(3);
+      expect(fs.existsSync(stateFile)).toBe(true);
+      const stateContent = JSON.parse(fs.readFileSync(stateFile, "utf-8"));
+      expect(stateContent.completedIds.length).toBe(2);
+    } finally {
+      if (fs.existsSync(stateFile)) fs.unlinkSync(stateFile);
+    }
+  });
 });

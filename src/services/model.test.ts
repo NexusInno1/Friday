@@ -134,5 +134,28 @@ describe("model.service", () => {
       expect(model).toBeDefined();
       expect(model.modelId).toBe(DEFAULT_GROQ_MODEL);
     });
+
+    it("does not include Gemini in fallback chain when groq is default without GROQ_API_KEY", () => {
+      setEnv({
+        ...baseEnv,
+        DEFAULT_LLM_PROVIDER: "groq",
+        GROQ_API_KEY: undefined,
+        OPENAI_API_KEY: "sk-openai-key",
+      });
+
+      const chain = getFallbackChain();
+      expect(chain.map((c) => c.provider)).toEqual(["OpenAI"]);
+    });
+
+    it("treats primaryProvider comparison case-insensitively in getFallbackChain", () => {
+      setEnv({
+        ...baseEnv,
+        DEFAULT_LLM_PROVIDER: "gemini",
+        GROQ_API_KEY: "gsk_test_key",
+      });
+
+      const chain = getFallbackChain("Gemini");
+      expect(chain.map((c) => c.provider)).toEqual(["Groq"]);
+    });
   });
 });
