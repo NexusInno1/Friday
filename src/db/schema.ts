@@ -48,6 +48,7 @@ export interface Database {
           title: string | null;
           summary: string | null;
           is_active: boolean;
+          embedding?: number[] | null;
           created_at: string;
           updated_at: string;
         };
@@ -57,6 +58,7 @@ export interface Database {
           title?: string | null;
           summary?: string | null;
           is_active?: boolean;
+          embedding?: number[] | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -66,6 +68,7 @@ export interface Database {
           title?: string | null;
           summary?: string | null;
           is_active?: boolean;
+          embedding?: number[] | null;
           created_at?: string;
           updated_at?: string;
         };

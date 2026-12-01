@@ -40,6 +40,7 @@ describe("SupabaseDataStore - getOrCreateConversation", () => {
 
     const mockUpdateBuilder: any = {
       eq: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
       then: (resolve: any) => Promise.resolve({ error: null }).then(resolve),
     };
 
@@ -87,6 +88,7 @@ describe("SupabaseDataStore - getOrCreateConversation", () => {
 
     const mockUpdateBuilder: any = {
       eq: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
       then: (resolve: any) => Promise.resolve({ error: null }).then(resolve),
     };
 
@@ -178,6 +180,7 @@ describe("SupabaseDataStore - clearConversation", () => {
   it("logs conversation_cleared activity even when userId is omitted", async () => {
     const mockUpdateBuilder: any = {
       eq: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
       then: (resolve: any) => Promise.resolve({ error: null }).then(resolve),
     };
 
@@ -218,6 +221,7 @@ describe("SupabaseDataStore - clearConversation", () => {
   it("logs conversation_cleared activity with userId when provided", async () => {
     const mockUpdateBuilder: any = {
       eq: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
       then: (resolve: any) => Promise.resolve({ error: null }).then(resolve),
     };
 
@@ -342,5 +346,163 @@ describe("SupabaseDataStore - Health Counts & Session Messages", () => {
     await expect(store.upsertUserProfile({ id: 1, briefing_time: "08:00" })).rejects.toThrow(
       /upsert failed/i
     );
+  });
+});
+
+describe("SupabaseDataStore - Regression Fixes", () => {
+  it("getOrCreateConversation throws on findError instead of archiving active conversation", async () => {
+    const updateSpy = vi.fn();
+    const mockFindError: any = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: { message: "DB read timeout" } }),
+    };
+
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        ...mockFindError,
+        update: updateSpy,
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.getOrCreateConversation(12345)).rejects.toThrow(/DB read timeout/i);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("switchActiveSession validates target exists before deactivating active sessions", async () => {
+    const updateSpy = vi.fn();
+    const mockTargetLookup: any = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        ...mockTargetLookup,
+        update: updateSpy,
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.switchActiveSession(12345, "non-existent-id")).rejects.toThrow(/Not found/i);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("updateSessionTitle throws when session does not exist", async () => {
+    const mockUpdateQuery: any = {
+      eq: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        update: vi.fn().mockReturnValue(mockUpdateQuery),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    await expect(store.updateSessionTitle("missing-id", "Title")).rejects.toThrow(/not found/i);
+  });
+
+  it("getOldMessages paginates across 1000-row pages without starving newer conversations", async () => {
+    const page1 = Array.from({ length: 1000 }, () => ({ conversation_id: "conv-stuck" }));
+    const page2 = [{ conversation_id: "conv-newer" }];
+
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        is: vi.fn().mockReturnThis(),
+        lt: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range: vi
+          .fn()
+          .mockResolvedValueOnce({ data: page1, error: null })
+          .mockResolvedValueOnce({ data: page2, error: null }),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    const convs = await store.getOldMessages(new Date().toISOString(), 10);
+    expect(convs.map((c) => c.conversation_id)).toEqual(["conv-stuck", "conv-newer"]);
+  });
+
+  it("listMemories paginates in 1000-row batches when limit > 1000", async () => {
+    const page1 = Array.from({ length: 1000 }, (_, i) => ({ id: `m-${i}` }));
+    const page2 = Array.from({ length: 200 }, (_, i) => ({ id: `m-${1000 + i}` }));
+
+    const mockClient: any = {
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range: vi
+          .fn()
+          .mockResolvedValueOnce({ data: page1, error: null })
+          .mockResolvedValueOnce({ data: page2, error: null }),
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    const memories = await store.listMemories(100, 5000);
+    expect(memories.length).toBe(1200);
+  });
+
+  it("getContextMessages excludes messages created before conversation_cleared", async () => {
+    const clearTime = "2026-12-01T10:00:00.000Z";
+    const gtSpy = vi.fn().mockReturnThis();
+
+    const mockClient: any = {
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "conversations") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            neq: vi.fn().mockReturnThis(),
+            gte: vi.fn().mockReturnThis(),
+            lte: vi.fn().mockReturnThis(),
+            order: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockReturnThis(),
+            maybeSingle: vi
+              .fn()
+              .mockResolvedValueOnce({
+                data: { telegram_chat_id: 123, created_at: "2026-12-01T09:00:00.000Z" },
+                error: null,
+              })
+              .mockResolvedValueOnce({ data: null, error: null }),
+          };
+        }
+        if (table === "activity_logs") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            contains: vi.fn().mockReturnThis(),
+            order: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({ data: { created_at: clearTime }, error: null }),
+          };
+        }
+        if (table === "messages") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            is: vi.fn().mockReturnThis(),
+            gt: gtSpy,
+            order: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      }),
+    };
+
+    const store = new SupabaseDataStore(mockClient);
+    const msgs = await store.getContextMessages("conv-cleared", 20);
+    expect(msgs).toEqual([]);
+    expect(gtSpy).toHaveBeenCalledWith("created_at", clearTime);
   });
 });

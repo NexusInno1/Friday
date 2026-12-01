@@ -32,6 +32,21 @@ export function resolveGeminiModel(configuredModel?: string): string {
 }
 
 /**
+ * Resolves the effective active provider taking configured API keys into account.
+ * If Groq or OpenAI is configured as default without its API key, getModel() falls back to Gemini.
+ */
+export function getEffectiveProvider(
+  providerOverride?: "gemini" | "groq" | "openai"
+): "gemini" | "groq" | "openai" {
+  const { DEFAULT_LLM_PROVIDER, GROQ_API_KEY, OPENAI_API_KEY } = env();
+  const provider = providerOverride ?? DEFAULT_LLM_PROVIDER;
+
+  if (provider === "groq" && GROQ_API_KEY) return "groq";
+  if (provider === "openai" && OPENAI_API_KEY) return "openai";
+  return "gemini";
+}
+
+/**
  * Returns the active model name for the configured (or overridden) provider.
  */
 export function getConfiguredModelName(providerOverride?: "gemini" | "groq" | "openai"): string {
@@ -54,12 +69,11 @@ export function getConfiguredModelName(providerOverride?: "gemini" | "groq" | "o
 
 export function getModel(providerOverride?: "gemini" | "groq" | "openai"): LanguageModel {
   const {
-    DEFAULT_LLM_PROVIDER,
     GEMINI_API_KEY,
     OPENAI_API_KEY,
     GROQ_API_KEY,
   } = env();
-  const provider = providerOverride ?? DEFAULT_LLM_PROVIDER;
+  const provider = getEffectiveProvider(providerOverride);
 
   if (provider === "groq" && GROQ_API_KEY) {
     const groq = createOpenAI({
@@ -86,7 +100,6 @@ export function getModel(providerOverride?: "gemini" | "groq" | "openai"): Langu
  */
 export function getFallbackChain(primaryProvider?: string): FallbackModelDescriptor[] {
   const {
-    DEFAULT_LLM_PROVIDER,
     GEMINI_API_KEY,
     GEMINI_MODEL,
     OPENAI_API_KEY,
@@ -94,7 +107,7 @@ export function getFallbackChain(primaryProvider?: string): FallbackModelDescrip
     GROQ_API_KEY,
     GROQ_MODEL,
   } = env();
-  const primary = primaryProvider ?? DEFAULT_LLM_PROVIDER;
+  const primary = (primaryProvider ?? getEffectiveProvider()).toLowerCase();
   const fallbacks: FallbackModelDescriptor[] = [];
 
   // Gemini (if key present and not primary)

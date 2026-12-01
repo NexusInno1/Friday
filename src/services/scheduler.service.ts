@@ -3,7 +3,12 @@ import { InlineKeyboard, type Bot } from "grammy";
 import type { DataStore } from "../db/datastore.js";
 import { getDataStore } from "../db/datastore-provider.js";
 import { env } from "../config/env.js";
-import { parseTimeString, getEndOfDayISO, getTargetTimeISO } from "../utils/time.js";
+import {
+  parseTimeString,
+  getEndOfDayISO,
+  getTargetTimeISO,
+  getPreviousDateTargetTimeISO,
+} from "../utils/time.js";
 import { chunkMessage } from "../utils/chunk.js";
 import { runFactCompaction } from "./compaction.service.js";
 import {
@@ -174,12 +179,12 @@ export class ProactiveScheduler {
 
     // If today's scheduled time is in the future (e.g. restart early morning), check yesterday's scheduled run
     if (minutesPassed < 0) {
-      const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      const yesterdayScheduledIso = getTargetTimeISO(savedTime, USER_TIMEZONE, yesterday);
+      const { dateStr: yesterdayDateStr, targetIso: yesterdayScheduledIso } =
+        getPreviousDateTargetTimeISO(savedTime, USER_TIMEZONE, now);
       const yesterdayMinutesPassed = (now.getTime() - new Date(yesterdayScheduledIso).getTime()) / (60 * 1000);
       if (yesterdayMinutesPassed >= 0 && yesterdayMinutesPassed <= BRIEFING_MISSED_GRACE_PERIOD_MINUTES) {
         minutesPassed = yesterdayMinutesPassed;
-        targetDateStr = yesterday.toLocaleDateString("en-CA", { timeZone: USER_TIMEZONE });
+        targetDateStr = yesterdayDateStr;
       }
     }
 
@@ -335,15 +340,14 @@ export class ProactiveScheduler {
 
       const liveSnapshot = await fetchBriefingSnapshot(USER_TIMEZONE);
 
-      let briefing = `☀️ ${now}\n\n📰 **Today's Intelligence Briefing**\n\n`;
+      let briefing = `☀️ ${now}\n\n📰 *Today's Intelligence Briefing*\n\n`;
 
       if (liveSnapshot) {
         briefing += `${liveSnapshot}\n\n`;
       }
 
-      // Reminders section (formerly Agenda - renamed per Item 8)
       if (todayReminders.length > 0) {
-        briefing += `📋 **Today's Reminders (${todayReminders.length})**\n`;
+        briefing += `📋 *Today's Reminders (${todayReminders.length})*\n`;
         for (const r of todayReminders) {
           const time = new Date(r.trigger_at).toLocaleTimeString("en-IN", {
             timeZone: USER_TIMEZONE,
@@ -352,9 +356,8 @@ export class ProactiveScheduler {
           });
           briefing += `  • ${time} — ${r.message}\n`;
         }
-        briefing += `\n(Calendar not connected, agenda unknown beyond scheduled reminders)\n`;
       } else {
-        briefing += `📋 **Reminders:** Calendar not connected, agenda unknown.\n`;
+        briefing += `📋 *Reminders:* None scheduled for today.\n`;
       }
 
       // If scheduled briefing used a fallback model, add a note at the end (Item 5)

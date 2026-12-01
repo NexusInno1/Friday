@@ -134,6 +134,7 @@ export class InMemoryDataStore implements DataStore {
     conversationId: string,
     limit = 20
   ): Promise<Array<{ role: MessageRole; content: string }>> {
+    if (limit <= 0) return [];
     const currentConv = this.conversations.get(conversationId);
     const chatId = currentConv?.telegram_chat_id;
     const clearedTime = chatId ? (this.lastClearedAt.get(chatId) ?? 0) : 0;
@@ -356,6 +357,7 @@ export class InMemoryDataStore implements DataStore {
     conversationId: string,
     limit = 50
   ): Promise<Array<{ id: string; role: MessageRole; content: string; created_at: string }>> {
+    if (limit <= 0) return [];
     const list: Array<{ id: string; role: MessageRole; content: string; created_at: string }> = [];
     for (const msg of this.messages.values()) {
       if (msg.conversation_id === conversationId) {
@@ -379,6 +381,7 @@ export class InMemoryDataStore implements DataStore {
   ): Promise<HistorySearchResult[]> {
     const limit = options?.limit ?? 10;
     const qLower = query.toLowerCase().trim();
+    if (limit <= 0 || !qLower) return [];
     const qWords = qLower.split(/\s+/).filter((w) => w.length > 0);
     const results: HistorySearchResult[] = [];
 
@@ -550,7 +553,7 @@ export class InMemoryDataStore implements DataStore {
     for (const mem of this.memories.values()) {
       if (mem.user_id !== userId || !mem.is_active || !mem.embedding) continue;
       const sim = cosineSimilarity(queryEmbedding, mem.embedding);
-      if (sim >= threshold) {
+      if (sim > threshold) {
         matches.push({ ...mem, similarity: sim });
       }
     }

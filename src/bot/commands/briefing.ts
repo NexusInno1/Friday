@@ -9,10 +9,16 @@ export async function handleBriefing(ctx: Context): Promise<void> {
   // If no argument provided, show current briefing time
   if (!text || typeof text !== "string" || text.trim().length === 0) {
     const current = getCurrentBriefingTime();
-    await ctx.reply(
-      `📅 **Daily Morning Briefing Status**\n\n• **Current Time**: \`${current}\` (${USER_TIMEZONE})\n\n💡 To change it, type:\n\`/briefing HH:MM\` or \`/briefing 8:30am\` or simply tell me in chat: *"Change my daily briefing to 8:30 AM"*`,
-      { parse_mode: "Markdown" }
-    );
+    await ctx
+      .reply(
+        `📅 **Daily Morning Briefing Status**\n\n• **Current Time**: \`${current}\` (\`${USER_TIMEZONE}\`)\n\n💡 To change it, type:\n\`/briefing HH:MM\` or \`/briefing 8:30am\` or simply tell me in chat: *"Change my daily briefing to 8:30 AM"*`,
+        { parse_mode: "Markdown" }
+      )
+      .catch(async () => {
+        await ctx.reply(
+          `📅 Daily Morning Briefing Status\n\n• Current Time: ${current} (${USER_TIMEZONE})\n\nTo change it, type:\n/briefing HH:MM or /briefing 8:30am or tell me in chat: "Change my daily briefing to 8:30 AM"`
+        );
+      });
     return;
   }
 

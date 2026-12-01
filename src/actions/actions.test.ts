@@ -280,6 +280,49 @@ describe("Core Actions", () => {
       const fromStore = await store.getReminder(reminder.id, 100);
       expect(fromStore?.is_cancelled).toBe(true);
     });
+
+    it("automatically sets is_recurring=true when cronExpression is provided", async () => {
+      const reminder = await createReminderAction(
+        {
+          userId: 100,
+          chatId: 100,
+          message: "Weekly report",
+          triggerAt: "2026-08-28T09:00:00.000Z",
+          cronExpression: "0 9 * * 1",
+        },
+        store
+      );
+
+      expect(reminder.is_recurring).toBe(true);
+      expect(reminder.cron_expression).toBe("0 9 * * 1");
+    });
+
+    it("snoozes a recurring reminder relative to now even when trigger_at already advanced to nextRun", async () => {
+      const now = Date.now();
+      const tomorrowRun = new Date(now + 24 * 60 * 60 * 1000).toISOString();
+      const reminder = await createReminderAction(
+        {
+          userId: 100,
+          chatId: 100,
+          message: "Daily standup",
+          triggerAt: tomorrowRun,
+          isRecurring: true,
+          cronExpression: "0 9 * * *",
+        },
+        store
+      );
+
+      const { reminder: snoozed, newTriggerAt } = await snoozeReminderAction(
+        reminder.id,
+        15,
+        100,
+        store,
+        now
+      );
+
+      expect(newTriggerAt).toBe(new Date(now + 15 * 60 * 1000).toISOString());
+      expect(snoozed.trigger_at).toBe(newTriggerAt);
+    });
   });
 
   describe("updateBriefingTimeAction", () => {

@@ -60,6 +60,28 @@ export function getDailyUsage(resource: TrackedResource): { count: number; cap: 
   return { count, cap, percentage };
 }
 
+export async function recordUsage(resource: TrackedResource, amount = 1): Promise<void> {
+  if (amount <= 0) return;
+  ensureCurrentDate();
+  const cap = resource === "llm" ? env().DAILY_LLM_CALL_CAP : env().DAILY_TAVILY_CALL_CAP;
+  _currentUsage[resource] += amount;
+  const newCount = _currentUsage[resource];
+  const percentage = cap > 0 ? (newCount / cap) * 100 : 0;
+
+  const warnedFlag = resource === "llm" ? _currentUsage.warnedLlm80 : _currentUsage.warnedTavily80;
+  if (!warnedFlag && percentage >= 80 && cap > 0) {
+    if (resource === "llm") _currentUsage.warnedLlm80 = true;
+    else _currentUsage.warnedTavily80 = true;
+
+    logger.warn("quota_warning", { resource, count: newCount, cap, percentage: Math.round(percentage) });
+    await sendCriticalAlert(
+      "quota_warning",
+      new Error(`Daily ${resource.toUpperCase()} usage reached ${Math.round(percentage)}% (${newCount}/${cap}).`),
+      { resource, count: newCount, cap, percentage: Math.round(percentage) }
+    );
+  }
+}
+
 export async function checkAndIncrementUsage(
   resource: TrackedResource
 ): Promise<{ allowed: boolean; count: number; cap: number; percentage: number; error?: string }> {

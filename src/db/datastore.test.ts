@@ -447,6 +447,16 @@ describe("InMemoryDataStore", () => {
       expect(activeSessions.length).toBe(1);
       expect(activeSessions[0].id).toBe(conv2);
     });
+
+    it("handles limit <= 0 and empty search queries consistently with SupabaseDataStore", async () => {
+      const chatId = 6006;
+      const conv = await store.getOrCreateConversation(chatId);
+      await store.saveMessage(conv, "user", "Hello world");
+
+      expect(await store.getSessionMessages(conv, 0)).toEqual([]);
+      expect(await store.getContextMessages(conv, 0)).toEqual([]);
+      expect(await store.searchMessageHistory(chatId, "   ")).toEqual([]);
+    });
   });
 });
 

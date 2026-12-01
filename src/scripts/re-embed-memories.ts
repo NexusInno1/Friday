@@ -2,7 +2,7 @@ import fs from "fs";
 import { getDataStore } from "../db/datastore-provider.js";
 import type { DataStore } from "../db/datastore.js";
 import { generateEmbedding, EMBEDDING_MODEL } from "../actions/actions.js";
-import { env } from "../config/env.js";
+import { env, validateEnv } from "../config/env.js";
 
 export interface ReembedOptions {
   store?: DataStore;
@@ -123,7 +123,11 @@ export async function reembedAllMemories(options: ReembedOptions = {}): Promise<
         console.error(`[migration] Permanently failed to re-embed memory ${memory.id}:`, lastError);
         // Requirement: Vectors from different models cannot be compared, so no old vectors may remain.
         // Nullify the old vector so it does not corrupt cosine similarity searches with the new model.
-        await store.updateMemoryEmbedding(memory.id, null);
+        try {
+          await store.updateMemoryEmbedding(memory.id, null);
+        } catch (nullErr) {
+          console.warn(`[migration] Failed to nullify old embedding for memory ${memory.id}:`, nullErr);
+        }
       }
     }
 
@@ -165,6 +169,7 @@ export async function reembedAllMemories(options: ReembedOptions = {}): Promise<
 
 // CLI runner
 if (process.argv[1]?.endsWith("re-embed-memories.ts") || process.argv[1]?.endsWith("re-embed-memories.js")) {
+  validateEnv();
   reembedAllMemories()
     .then((res) => {
       console.log("Migration finished successfully:", res);

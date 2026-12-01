@@ -21,15 +21,15 @@ FRIDAY uses **Supabase** (PostgreSQL with `pgvector`) to store:
 
 1. In your Supabase project dashboard, open the **SQL Editor** from the left navigation.
 2. Click **"New query"**.
-3. For a **new project**, apply [`schema.sql`](./schema.sql), which is the complete corrected schema. Alternatively, apply the numbered migrations in order: `001` through `007` from [`migrations/`](./migrations/).
-4. For an **existing FRIDAY database**, do not re-run the initial schema. Apply any unapplied migrations from [`migrations/`](./migrations/) in numerical order (`001` through `007`).
+3. For a **new project**, apply [`schema.sql`](./schema.sql) only — it is the complete, self-contained provisioning schema. Do **not** run `001`–`007` on an empty database (those are `ALTER TABLE` upgrades for existing deployments).
+4. For an **existing FRIDAY database**, do not re-run `schema.sql`. Apply any unapplied migrations from [`migrations/`](./migrations/) in numerical order (`001` through `007`).
 5. Click **"Run"** (or press `Ctrl+Enter`) after each migration.
 
-`schema.sql` remains the complete reference schema for new provisioning. The numbered migrations are the authoritative path for an existing deployment. You should see `Success. No rows returned` after each SQL script.
+`schema.sql` remains the complete reference schema for new provisioning. The numbered migrations are the incremental upgrade path for an existing deployment. You should see `Success. No rows returned` after each SQL script.
 
 This will:
 - Enable the `vector` and `uuid-ossp` extensions
-- Create all 5 required tables (`user_profiles`, `conversations`, `messages`, `memories`, `reminders`, `activity_logs`)
+- Create all 7 required tables (`user_profiles`, `conversations`, `messages`, `memories`, `reminders`, `scheduled_briefings`, `activity_logs`)
 - Create the HNSW index for sub-millisecond semantic search
 - Create the `match_memories` PostgreSQL vector similarity function
 - Configure full-text search indexes on messages and session active state lookups

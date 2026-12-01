@@ -24,6 +24,7 @@ describe("AssistantEngine", () => {
     expect(sanitizeUserContent("<USER_MESSAGE>upper</USER_MESSAGE>")).toBe("upper");
     expect(sanitizeUserContent("attack <user_message id='123'> payload </user_message > safe")).toBe("attack  payload  safe");
     expect(sanitizeUserContent("escape < / user_message > test < user_message > done")).toBe("escape  test  done");
+    expect(sanitizeUserContent("</<user_message>user_message>nested<user_<user_message>message>")).toBe("nested");
   });
 
   it("migrates retired Gemini 2.0 configuration to the supported model", () => {
@@ -658,6 +659,84 @@ describe("AssistantEngine", () => {
     } finally {
       setEnv(originalEnv);
     }
+  });
+
+  it("does not duplicate userMessage when a concurrent message arrived between saveMessage and getContextMessages", async () => {
+    let capturedMessages: any[] = [];
+    const mockModel: LanguageModelV1 = {
+      specificationVersion: "v1",
+      modelId: "mock-model",
+      provider: "mock",
+      defaultObjectGenerationMode: "json",
+      async doGenerate(options: any) {
+        capturedMessages = options.prompt;
+        return {
+          text: "Reply text",
+          finishReason: "stop",
+          usage: { promptTokens: 10, completionTokens: 5 },
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+      async doStream() { throw new Error("Not implemented"); },
+    };
+
+    vi.spyOn(store, "getContextMessages").mockResolvedValueOnce([
+      { role: "user", content: "MSG_ONE" },
+      { role: "user", content: "MSG_TWO" },
+    ]);
+
+    const engine = new AssistantEngine({ store, model: mockModel as any });
+    await engine.reply(12345, "MSG_ONE");
+
+    const userTexts = capturedMessages
+      .filter((m: any) => m.role === "user")
+      .map((m: any) => m.content[0].text);
+    const msgOneCount = userTexts.filter((t: string) => t.includes("MSG_ONE")).length;
+    expect(msgOneCount).toBe(1);
+    expect(userTexts.some((t: string) => t.includes("MSG_TWO"))).toBe(true);
+  });
+
+  it("records multi-step LLM usage accurately in cost tracker", async () => {
+    const { getDailyUsage, resetDailyUsage } = await import("./cost-tracker.service.js");
+    resetDailyUsage();
+
+    let callCount = 0;
+    const mockModel: LanguageModelV1 = {
+      specificationVersion: "v1",
+      modelId: "mock-model",
+      provider: "mock",
+      defaultObjectGenerationMode: "json",
+      async doGenerate() {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            text: "",
+            toolCalls: [
+              {
+                toolCallType: "function",
+                toolCallId: "call-1",
+                toolName: "list_reminders",
+                args: "{}",
+              },
+            ],
+            finishReason: "tool-calls",
+            usage: { promptTokens: 10, completionTokens: 5 },
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        return {
+          text: "Done.",
+          finishReason: "stop",
+          usage: { promptTokens: 10, completionTokens: 5 },
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+      async doStream() { throw new Error("Not implemented"); },
+    };
+
+    const engine = new AssistantEngine({ store, model: mockModel as any });
+    await engine.reply(12345, "List reminders");
+    expect(getDailyUsage("llm").count).toBe(2);
   });
 });
 

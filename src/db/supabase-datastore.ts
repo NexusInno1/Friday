@@ -23,29 +23,31 @@ export class SupabaseDataStore implements DataStore {
   // ─── Conversations & Messages ──────────────────────────
 
   async getOrCreateConversation(chatId: number): Promise<string> {
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     // Look for recent active conversation (last 24h)
     const { data: existing, error: findError } = await this.db
       .from("conversations")
       .select("id")
       .eq("telegram_chat_id", chatId)
       .eq("is_active", true)
-      .gte("updated_at", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+      .gte("updated_at", cutoff)
       .order("updated_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
     if (findError) {
-      console.warn("[supabase-store] Error finding conversation:", findError.message);
+      throw new Error(`Failed to look up active conversation: ${findError.message}`);
     }
 
     if (existing) return existing.id;
 
-    // Archive any stale active conversations for this chat to maintain single-active invariant
+    // Archive only stale active conversations (>24h) so concurrent fresh creations are never deactivated
     const { error: deactivateError } = await this.db
       .from("conversations")
       .update({ is_active: false })
       .eq("telegram_chat_id", chatId)
-      .eq("is_active", true);
+      .eq("is_active", true)
+      .lt("updated_at", cutoff);
 
     if (deactivateError) {
       console.warn("[supabase-store] Error deactivating older sessions:", deactivateError.message);
@@ -120,11 +122,46 @@ export class SupabaseDataStore implements DataStore {
     conversationId: string,
     limit = 20
   ): Promise<Array<{ role: MessageRole; content: string }>> {
-    const { data, error } = await this.db
+    if (limit <= 0) return [];
+
+    // Resolve conversation metadata and last clear timestamp up front so cleared history
+    // is excluded from both the active conversation and any bridged prior session.
+    let conv: { telegram_chat_id: number; created_at: string } | null = null;
+    let lastClearCreatedAt: string | null = null;
+    try {
+      const { data: convRow } = await this.db
+        .from("conversations")
+        .select("telegram_chat_id, created_at")
+        .eq("id", conversationId)
+        .maybeSingle();
+      conv = convRow ?? null;
+
+      if (conv) {
+        const { data: lastClear } = await this.db
+          .from("activity_logs")
+          .select("created_at")
+          .eq("event_type", "conversation_cleared")
+          .contains("payload", { chat_id: conv.telegram_chat_id })
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        lastClearCreatedAt = lastClear?.created_at ?? null;
+      }
+    } catch (err) {
+      console.warn("[supabase-store] Failed to fetch conversation clear state:", err);
+    }
+
+    let currentQuery = this.db
       .from("messages")
       .select("role, content")
       .eq("conversation_id", conversationId)
-      .is("compacted_at", null)
+      .is("compacted_at", null);
+
+    if (lastClearCreatedAt) {
+      currentQuery = currentQuery.gt("created_at", lastClearCreatedAt);
+    }
+
+    const { data, error } = await currentQuery
       .order("created_at", { ascending: false })
       .limit(limit);
 
@@ -134,59 +171,42 @@ export class SupabaseDataStore implements DataStore {
     }
 
     const currentMessages = (data ?? []).reverse();
-    if (currentMessages.length >= limit) {
+    if (currentMessages.length >= limit || !conv) {
       return currentMessages;
     }
 
     // Bridge prior conversation if active session has fewer than limit messages
     try {
-      const { data: conv } = await this.db
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const { data: priorConv } = await this.db
         .from("conversations")
-        .select("telegram_chat_id, created_at")
-        .eq("id", conversationId)
+        .select("id")
+        .eq("telegram_chat_id", conv.telegram_chat_id)
+        .neq("id", conversationId)
+        .gte("updated_at", sevenDaysAgo)
+        .lte("updated_at", conv.created_at)
+        .order("updated_at", { ascending: false })
+        .limit(1)
         .maybeSingle();
 
-      if (conv) {
-        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        const { data: priorConv } = await this.db
-          .from("conversations")
-          .select("id")
-          .eq("telegram_chat_id", conv.telegram_chat_id)
-          .neq("id", conversationId)
-          .gte("updated_at", sevenDaysAgo)
-          .lte("created_at", conv.created_at)
-          .order("updated_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
+      if (priorConv) {
+        const needed = limit - currentMessages.length;
+        let priorQuery = this.db
+          .from("messages")
+          .select("role, content")
+          .eq("conversation_id", priorConv.id)
+          .is("compacted_at", null);
 
-        if (priorConv) {
-          const needed = limit - currentMessages.length;
-          const { data: lastClear } = await this.db
-            .from("activity_logs")
-            .select("created_at")
-            .eq("event_type", "conversation_cleared")
-            .contains("payload", { chat_id: conv.telegram_chat_id })
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
+        if (lastClearCreatedAt) {
+          priorQuery = priorQuery.gt("created_at", lastClearCreatedAt);
+        }
 
-          let query = this.db
-            .from("messages")
-            .select("role, content")
-            .eq("conversation_id", priorConv.id)
-            .is("compacted_at", null);
+        const { data: priorData } = await priorQuery
+          .order("created_at", { ascending: false })
+          .limit(needed);
 
-          if (lastClear?.created_at) {
-            query = query.gt("created_at", lastClear.created_at);
-          }
-
-          const { data: priorData } = await query
-            .order("created_at", { ascending: false })
-            .limit(needed);
-
-          if (priorData && priorData.length > 0) {
-            return [...priorData.reverse(), ...currentMessages];
-          }
+        if (priorData && priorData.length > 0) {
+          return [...priorData.reverse(), ...currentMessages];
         }
       }
     } catch (err) {
@@ -320,21 +340,47 @@ export class SupabaseDataStore implements DataStore {
     chatId: number,
     targetConversationId: string
   ): Promise<ConversationSession> {
-    // 1. Deactivate other sessions for this chat
-    await this.db
+    // 1. Validate target session exists and belongs to this chat before touching active state
+    const { data: target, error: findErr } = await this.db
       .from("conversations")
-      .update({ is_active: false })
-      .eq("telegram_chat_id", chatId);
-
-    // 2. Activate target session and touch updated_at
-    const nowIso = new Date().toISOString();
-    const { data, error } = await this.db
-      .from("conversations")
-      .update({ is_active: true, updated_at: nowIso })
+      .select("id")
       .eq("id", targetConversationId)
       .eq("telegram_chat_id", chatId)
-      .select("id, telegram_chat_id, title, summary, is_active, created_at, updated_at")
-      .single();
+      .maybeSingle();
+
+    if (findErr || !target) {
+      throw new Error(
+        `Failed to switch to session ${targetConversationId}: ${findErr?.message ?? "Not found"}`
+      );
+    }
+
+    const activateTarget = async () => {
+      const { error: deactivateErr } = await this.db
+        .from("conversations")
+        .update({ is_active: false })
+        .eq("telegram_chat_id", chatId)
+        .eq("is_active", true)
+        .neq("id", targetConversationId);
+
+      if (deactivateErr) {
+        throw new Error(`Failed to deactivate other sessions: ${deactivateErr.message}`);
+      }
+
+      const nowIso = new Date().toISOString();
+      return this.db
+        .from("conversations")
+        .update({ is_active: true, updated_at: nowIso })
+        .eq("id", targetConversationId)
+        .eq("telegram_chat_id", chatId)
+        .select("id, telegram_chat_id, title, summary, is_active, created_at, updated_at")
+        .single();
+    };
+
+    // 2. Deactivate others and activate target; retry once if a concurrent insert hit oneactiveconv
+    let { data, error } = await activateTarget();
+    if (error && (error.code === "23505" || error.message.includes("oneactiveconv") || error.message.includes("one_active_conv"))) {
+      ({ data, error } = await activateTarget());
+    }
 
     if (error || !data) {
       throw new Error(`Failed to switch to session ${targetConversationId}: ${error?.message ?? "Not found"}`);
@@ -358,13 +404,18 @@ export class SupabaseDataStore implements DataStore {
   }
 
   async updateSessionTitle(conversationId: string, title: string): Promise<void> {
-    const { error } = await this.db
+    const { data, error } = await this.db
       .from("conversations")
       .update({ title: title.trim(), updated_at: new Date().toISOString() })
-      .eq("id", conversationId);
+      .eq("id", conversationId)
+      .select("id")
+      .maybeSingle();
 
     if (error) {
       throw new Error(`Failed to update session title: ${error.message}`);
+    }
+    if (!data) {
+      throw new Error(`Session ${conversationId} not found`);
     }
   }
 
@@ -395,6 +446,7 @@ export class SupabaseDataStore implements DataStore {
     conversationId: string,
     limit = 50
   ): Promise<Array<{ id: string; role: MessageRole; content: string; created_at: string }>> {
+    if (limit <= 0) return [];
     const { data, error } = await this.db
       .from("messages")
       .select("id, role, content, created_at")
@@ -415,7 +467,7 @@ export class SupabaseDataStore implements DataStore {
   ): Promise<HistorySearchResult[]> {
     const limit = options?.limit ?? 10;
     const trimmed = query.trim();
-    if (!trimmed) return [];
+    if (limit <= 0 || !trimmed) return [];
 
     let convQuery = this.db
       .from("conversations")
@@ -438,57 +490,116 @@ export class SupabaseDataStore implements DataStore {
       convIds.push(c.id);
     }
 
-    const escapedQuery = escapeSqlWildcards(trimmed);
-    const { data: messages, error: msgErr } = await this.db
-      .from("messages")
-      .select("id, conversation_id, role, content, created_at")
-      .in("conversation_id", convIds)
-      .ilike("content", `%${escapedQuery}%`)
-      .order("created_at", { ascending: false })
-      .limit(limit);
+    const qLower = trimmed.toLowerCase();
+    const qWords = qLower.split(/\s+/).filter((w) => w.length > 0);
+    const CONV_BATCH_SIZE = 100;
+    const rawMatches: Array<{
+      id: string;
+      conversation_id: string;
+      role: MessageRole;
+      content: string;
+      created_at: string;
+    }> = [];
 
-    if (msgErr || !messages) {
-      console.warn("[supabase-store] History search failed:", msgErr?.message);
-      return [];
+    for (let i = 0; i < convIds.length; i += CONV_BATCH_SIZE) {
+      const batchIds = convIds.slice(i, i + CONV_BATCH_SIZE);
+      let msgQuery = this.db
+        .from("messages")
+        .select("id, conversation_id, role, content, created_at")
+        .in("conversation_id", batchIds);
+
+      if (qWords.length <= 1) {
+        const escapedWord = escapeSqlWildcards(qWords[0] ?? trimmed);
+        msgQuery = msgQuery.ilike("content", `%${escapedWord}%`);
+      } else {
+        const orFilter = qWords
+          .map((w) => {
+            const escaped = escapeSqlWildcards(w).replace(/"/g, '\\"');
+            return `content.ilike."%${escaped}%"`;
+          })
+          .join(",");
+        msgQuery = msgQuery.or(orFilter);
+      }
+
+      const { data: messages, error: msgErr } = await msgQuery
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (msgErr) {
+        console.warn("[supabase-store] History search failed:", msgErr.message);
+        continue;
+      }
+      if (messages) {
+        rawMatches.push(...messages);
+      }
     }
 
-    return messages.map((m) => ({
-      messageId: m.id,
-      conversationId: m.conversation_id,
-      sessionTitle: titleMap.get(m.conversation_id) ?? null,
-      role: m.role,
-      content: m.content,
-      createdAt: m.created_at,
-      similarity: 1.0,
-    }));
+    const deduped = new Map<string, HistorySearchResult>();
+    for (const m of rawMatches) {
+      if (deduped.has(m.id)) continue;
+      const contentLower = m.content.toLowerCase();
+      const matchesFull = contentLower.includes(qLower);
+      const matchedWords = qWords.filter((w) => contentLower.includes(w)).length;
+      const score = matchesFull ? 1.0 : matchedWords / Math.max(qWords.length, 1);
+      deduped.set(m.id, {
+        messageId: m.id,
+        conversationId: m.conversation_id,
+        sessionTitle: titleMap.get(m.conversation_id) ?? null,
+        role: m.role,
+        content: m.content,
+        createdAt: m.created_at,
+        similarity: score,
+      });
+    }
+
+    return Array.from(deduped.values())
+      .sort((a, b) => {
+        const scoreDiff = (b.similarity ?? 0) - (a.similarity ?? 0);
+        if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      })
+      .slice(0, limit);
   }
 
   async getOldMessages(
     cutoffDateIso: string,
     limit = 100
   ): Promise<Array<{ conversation_id: string }>> {
-    const { data, error } = await this.db
-      .from("messages")
-      .select("conversation_id")
-      .is("compacted_at", null)
-      .lt("created_at", cutoffDateIso)
-      .order("created_at", { ascending: true })
-      .limit(limit * 10);
+    if (limit <= 0) return [];
 
-    if (error) {
-      console.error("[supabase-store] Failed to get old messages:", error.message);
-      return [];
-    }
-
+    const PAGE_SIZE = 1000;
+    const MAX_PAGES = 20;
     const seen = new Set<string>();
     const unique: Array<{ conversation_id: string }> = [];
-    for (const row of data ?? []) {
-      if (!seen.has(row.conversation_id)) {
-        seen.add(row.conversation_id);
-        unique.push(row);
-        if (unique.length >= limit) break;
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      const { data, error } = await this.db
+        .from("messages")
+        .select("conversation_id")
+        .is("compacted_at", null)
+        .lt("created_at", cutoffDateIso)
+        .order("created_at", { ascending: true })
+        .range(from, to);
+
+      if (error) {
+        console.error("[supabase-store] Failed to get old messages:", error.message);
+        return unique;
       }
+
+      const rows = data ?? [];
+      for (const row of rows) {
+        if (!seen.has(row.conversation_id)) {
+          seen.add(row.conversation_id);
+          unique.push(row);
+          if (unique.length >= limit) return unique;
+        }
+      }
+
+      if (rows.length < PAGE_SIZE) break;
     }
+
     return unique;
   }
 
@@ -655,19 +766,48 @@ export class SupabaseDataStore implements DataStore {
   }
 
   async listMemories(userId: number, limit = 20): Promise<Memory[]> {
-    const { data, error } = await this.db
-      .from("memories")
-      .select()
-      .eq("user_id", userId)
-      .eq("is_active", true)
-      .order("importance", { ascending: false })
-      .order("created_at", { ascending: false })
-      .limit(limit);
+    if (limit <= 0) return [];
 
-    if (error) {
-      throw new Error(`Failed to list memories: ${error.message}`);
+    const PAGE_SIZE = 1000;
+    if (limit <= PAGE_SIZE) {
+      const { data, error } = await this.db
+        .from("memories")
+        .select()
+        .eq("user_id", userId)
+        .eq("is_active", true)
+        .order("importance", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        throw new Error(`Failed to list memories: ${error.message}`);
+      }
+      return data ?? [];
     }
-    return data ?? [];
+
+    const all: Memory[] = [];
+    let offset = 0;
+    while (all.length < limit) {
+      const batchLimit = Math.min(PAGE_SIZE, limit - all.length);
+      const { data, error } = await this.db
+        .from("memories")
+        .select()
+        .eq("user_id", userId)
+        .eq("is_active", true)
+        .order("importance", { ascending: false })
+        .order("created_at", { ascending: false })
+        .range(offset, offset + batchLimit - 1);
+
+      if (error) {
+        throw new Error(`Failed to list memories: ${error.message}`);
+      }
+      const rows = data ?? [];
+      all.push(...rows);
+      if (rows.length < batchLimit) break;
+      offset += rows.length;
+    }
+
+    return all;
   }
 
   async deleteMemory(memoryId: string): Promise<void> {
