@@ -51,6 +51,10 @@ describe("model.service", () => {
       expect(isRetriableModelError(new Error("read ECONNRESET"))).toBe(true);
       expect(isRetriableModelError(new Error("LLM response timed out after 60s"))).toBe(true);
       expect(isRetriableModelError(new Error("This operation was aborted"))).toBe(true);
+      expect(isRetriableModelError(new Error("User location is not supported for the API use."))).toBe(true);
+      expect(
+        isRetriableModelError({ status: 400, message: "User location is not supported for the API use." })
+      ).toBe(true);
     });
 
     it("returns false for non-retriable client and syntax errors", () => {
