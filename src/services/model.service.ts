@@ -154,9 +154,15 @@ export function getFallbackChain(primaryProvider?: string): FallbackModelDescrip
  */
 export function isRetriableModelError(error: unknown): boolean {
   if (!error) return false;
-  const errMsg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "message" in error
+        ? String((error as { message: unknown }).message)
+        : String(error);
+  const errMsg = rawMessage.toLowerCase();
 
-  // HTTP status codes or error messages associated with rate limits, timeouts, and outages
+  // HTTP status codes or error messages associated with rate limits, timeouts, outages, or regional blocks
   if (
     errMsg.includes("429") ||
     errMsg.includes("rate limit") ||
@@ -174,7 +180,8 @@ export function isRetriableModelError(error: unknown): boolean {
     errMsg.includes("econnreset") ||
     errMsg.includes("enotfound") ||
     errMsg.includes("abort") ||
-    errMsg.includes("timed out")
+    errMsg.includes("timed out") ||
+    errMsg.includes("user location is not supported")
   ) {
     return true;
   }
