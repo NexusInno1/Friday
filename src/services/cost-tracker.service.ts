@@ -20,10 +20,21 @@ let _currentUsage: DailyUsageRecord = {
   warnedTavily80: false,
 };
 
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function getTodayDateStr(): string {
   try {
     const tz = env().USER_TIMEZONE || "Asia/Kolkata";
-    return new Date().toLocaleDateString("en-CA", { timeZone: tz });
+    let fmt = dateFormatters.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz });
+      if (dateFormatters.size >= 32) {
+        const oldest = dateFormatters.keys().next().value;
+        if (oldest !== undefined) dateFormatters.delete(oldest);
+      }
+      dateFormatters.set(tz, fmt);
+    }
+    return fmt.format(new Date());
   } catch {
     return new Date().toISOString().split("T")[0];
   }

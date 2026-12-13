@@ -46,26 +46,61 @@ export function parseTimeString(input: string): string {
   );
 }
 
-function getTimezoneOffsetMs(timezone: string, utcMs: number): number {
-  const tzFormatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
+const tzDateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
-  const parts = tzFormatter.formatToParts(new Date(utcMs));
-  const partMap = new Map(parts.map((p) => [p.type, p.value]));
-  const tzYear = parseInt(partMap.get("year")!, 10);
-  const tzMonth = parseInt(partMap.get("month")!, 10);
-  const tzDay = parseInt(partMap.get("day")!, 10);
-  const tzHour = parseInt(partMap.get("hour")!, 10);
-  const tzMinute = parseInt(partMap.get("minute")!, 10);
-  const tzSecond = parseInt(partMap.get("second")!, 10);
+function getTzDateTimeFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = tzDateTimeFormatterCache.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    if (tzDateTimeFormatterCache.size >= 64) {
+      const oldestKey = tzDateTimeFormatterCache.keys().next().value;
+      if (oldestKey !== undefined) tzDateTimeFormatterCache.delete(oldestKey);
+    }
+    tzDateTimeFormatterCache.set(timezone, formatter);
+  }
+  return formatter;
+}
+
+function getTimezoneOffsetMs(timezone: string, utcMs: number): number {
+  const parts = getTzDateTimeFormatter(timezone).formatToParts(new Date(utcMs));
+  let tzYear = 0;
+  let tzMonth = 0;
+  let tzDay = 0;
+  let tzHour = 0;
+  let tzMinute = 0;
+  let tzSecond = 0;
+
+  for (const p of parts) {
+    switch (p.type) {
+      case "year":
+        tzYear = parseInt(p.value, 10);
+        break;
+      case "month":
+        tzMonth = parseInt(p.value, 10);
+        break;
+      case "day":
+        tzDay = parseInt(p.value, 10);
+        break;
+      case "hour":
+        tzHour = parseInt(p.value, 10);
+        break;
+      case "minute":
+        tzMinute = parseInt(p.value, 10);
+        break;
+      case "second":
+        tzSecond = parseInt(p.value, 10);
+        break;
+    }
+  }
 
   const msRemainder = ((utcMs % 1000) + 1000) % 1000;
   const tzAsUtcMs = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMinute, tzSecond, msRemainder);
@@ -76,19 +111,26 @@ function getCalendarPartsInTimezone(
   timezone: string,
   baseDate: Date
 ): { year: number; month: number; day: number } {
-  const dateParts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(baseDate);
+  const parts = getTzDateTimeFormatter(timezone).formatToParts(baseDate);
+  let year = 0;
+  let month = 0;
+  let day = 0;
 
-  const dateMap = new Map(dateParts.map((p) => [p.type, p.value]));
-  return {
-    year: parseInt(dateMap.get("year")!, 10),
-    month: parseInt(dateMap.get("month")!, 10),
-    day: parseInt(dateMap.get("day")!, 10),
-  };
+  for (const p of parts) {
+    switch (p.type) {
+      case "year":
+        year = parseInt(p.value, 10);
+        break;
+      case "month":
+        month = parseInt(p.value, 10);
+        break;
+      case "day":
+        day = parseInt(p.value, 10);
+        break;
+    }
+  }
+
+  return { year, month, day };
 }
 
 function getTimeInTimezoneFromCalendarParts(

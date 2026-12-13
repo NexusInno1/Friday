@@ -8,6 +8,7 @@ export interface ReembedOptions {
   store?: DataStore;
   userId?: number;
   batchSize?: number;
+  concurrency?: number;
   maxRetries?: number;
   retryDelayMs?: number;
   stateFilePath?: string;
@@ -44,6 +45,7 @@ export async function reembedAllMemories(options: ReembedOptions = {}): Promise<
   const store = options.store ?? getDataStore();
   const userId = options.userId ?? env().TELEGRAM_ALLOWED_USER_ID;
   const batchSize = options.batchSize ?? 20;
+  const concurrency = Math.max(1, options.concurrency ?? 5);
   const maxRetries = options.maxRetries ?? 3;
   const retryDelayMs = options.retryDelayMs ?? 1000;
   const stateFilePath = options.stateFilePath ?? ".reembed-migration-state.json";
@@ -96,7 +98,9 @@ export async function reembedAllMemories(options: ReembedOptions = {}): Promise<
     const batch = toProcess.slice(i, i + batchSize);
     console.log(`[migration] Processing batch ${Math.floor(i / batchSize) + 1} (${batch.length} memories)...`);
 
-    for (const memory of batch) {
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, batch.length);
+    const processOne = async (memory: (typeof batch)[number]) => {
       let attempts = 0;
       let success = false;
       let lastError: unknown = null;
@@ -129,7 +133,16 @@ export async function reembedAllMemories(options: ReembedOptions = {}): Promise<
           console.warn(`[migration] Failed to nullify old embedding for memory ${memory.id}:`, nullErr);
         }
       }
-    }
+    };
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < batch.length) {
+          const idx = nextIndex++;
+          await processOne(batch[idx]);
+        }
+      })
+    );
 
     // Persist progress to state file
     if (stateFilePath !== ":memory:") {

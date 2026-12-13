@@ -153,10 +153,17 @@ export async function rememberAction(
   if (embedding) {
     try {
       const candidates = await store.matchMemories(userId, embedding, SUPERSEDE_THRESHOLD, 3);
-      for (const candidate of candidates) {
-        const isContradiction = await checkMemoryContradiction(candidate.content, trimmed);
-        if (isContradiction) {
-          supersededIds.push(candidate.id);
+      if (candidates.length > 0) {
+        const checks = await Promise.all(
+          candidates.map(async (candidate) => ({
+            id: candidate.id,
+            isContradiction: await checkMemoryContradiction(candidate.content, trimmed),
+          }))
+        );
+        for (const check of checks) {
+          if (check.isContradiction) {
+            supersededIds.push(check.id);
+          }
         }
       }
       if (supersededIds.length > 0) {

@@ -201,31 +201,37 @@ export class InMemoryDataStore implements DataStore {
   // ─── Sessions & History Search ─────────────────────────
 
   async listSessions(chatId: number, limit = 10): Promise<ConversationSession[]> {
-    const sessions: ConversationSession[] = [];
+    const chatConvs: Array<{ conv: Conversation; updatedMs: number }> = [];
+    const countMap = new Map<string, number>();
     for (const conv of this.conversations.values()) {
       if (conv.telegram_chat_id === chatId) {
-        let messageCount = 0;
-        for (const msg of this.messages.values()) {
-          if (msg.conversation_id === conv.id) {
-            messageCount++;
-          }
-        }
-        sessions.push({
-          id: conv.id,
-          telegramChatId: conv.telegram_chat_id,
-          title: conv.title ?? null,
-          summary: conv.summary ?? null,
-          isActive: conv.is_active !== false,
-          messageCount,
-          createdAt: conv.created_at,
-          updatedAt: conv.updated_at,
-        });
+        chatConvs.push({ conv, updatedMs: new Date(conv.updated_at).getTime() });
+        countMap.set(conv.id, 0);
       }
     }
 
-    return sessions
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .slice(0, limit);
+    if (chatConvs.length === 0) return [];
+
+    for (const msg of this.messages.values()) {
+      const prev = countMap.get(msg.conversation_id);
+      if (prev !== undefined) {
+        countMap.set(msg.conversation_id, prev + 1);
+      }
+    }
+
+    return chatConvs
+      .sort((a, b) => b.updatedMs - a.updatedMs)
+      .slice(0, limit)
+      .map(({ conv }) => ({
+        id: conv.id,
+        telegramChatId: conv.telegram_chat_id,
+        title: conv.title ?? null,
+        summary: conv.summary ?? null,
+        isActive: conv.is_active !== false,
+        messageCount: countMap.get(conv.id) ?? 0,
+        createdAt: conv.created_at,
+        updatedAt: conv.updated_at,
+      }));
   }
 
   async getSession(conversationId: string): Promise<ConversationSession | null> {

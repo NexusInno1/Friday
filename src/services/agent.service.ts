@@ -104,39 +104,46 @@ export class AssistantEngine {
       );
     }
 
-    // 1. Resolve or create active conversation
-    const conversationId = await this.store.getOrCreateConversation(chatId);
+    const ownerId = env().TELEGRAM_ALLOWED_USER_ID;
 
-    // 2. Save incoming user message
-    await this.store.saveMessage(conversationId, "user", userMessage);
+    // 1-4. Run conversation lifecycle + history retrieval in parallel with memory grounding and profile lookup
+    const conversationPromise = (async () => {
+      const conversationId = await this.store.getOrCreateConversation(chatId);
+      await this.store.saveMessage(conversationId, "user", userMessage);
+      const history = await this.store.getContextMessages(conversationId);
+      return { conversationId, history };
+    })();
 
-    // 3. Retrieve sliding context messages
-    const history = await this.store.getContextMessages(conversationId);
-
-    // 4. Ground context with relevant long-term memories
-    let memoryContextString = "";
-    try {
-      const memories = await recallMemoriesAction(
-        userMessage,
-        5,
-        this.store,
-        env().TELEGRAM_ALLOWED_USER_ID
-      );
-      if (memories.length > 0) {
-        const lines = formatMemoryLines(memories);
-        memoryContextString = `## Relevant memories about the user:\n${lines}`;
+    const memoryPromise = (async (): Promise<string> => {
+      try {
+        const memories = await recallMemoriesAction(
+          userMessage,
+          5,
+          this.store,
+          ownerId
+        );
+        if (memories.length > 0) {
+          const lines = formatMemoryLines(memories);
+          return `## Relevant memories about the user:\n${lines}`;
+        }
+      } catch (err) {
+        console.warn("[engine] Memory grounding failed:", err);
       }
-    } catch (err) {
-      console.warn("[engine] Memory grounding failed:", err);
-    }
+      return "";
+    })();
 
-    let customInstructions: string | null = null;
-    try {
-      const profile = await this.store.getUserProfile(env().TELEGRAM_ALLOWED_USER_ID);
-      customInstructions = profile?.custom_instructions ?? null;
-    } catch (err) {
-      console.warn("[engine] Failed to load user profile instructions:", err);
-    }
+    const profilePromise = (async (): Promise<string | null> => {
+      try {
+        const profile = await this.store.getUserProfile(ownerId);
+        return profile?.custom_instructions ?? null;
+      } catch (err) {
+        console.warn("[engine] Failed to load user profile instructions:", err);
+        return null;
+      }
+    })();
+
+    const [{ conversationId, history }, memoryContextString, customInstructions] =
+      await Promise.all([conversationPromise, memoryPromise, profilePromise]);
 
     const systemPrompt =
       buildSystemPrompt({ now: new Date(), customInstructions }) +

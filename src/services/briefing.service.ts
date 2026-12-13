@@ -156,6 +156,58 @@ function isExcludedDomain(url: string): boolean {
   }
 }
 
+const GENERIC_PATH_SUFFIXES = [
+  "/india-news",
+  "/news",
+  "/india",
+  "/world",
+  "/business",
+  "/sports",
+  "/tech",
+  "/technology",
+  "/section/india",
+  "/news/india",
+  "/columns",
+] as const;
+
+const LOW_QUALITY_TITLE_PATTERNS: readonly RegExp[] = [
+  /^latest news today/i,
+  /^breaking news/i,
+  /latest news from india/i,
+  /top news headlines/i,
+  /news updates \| /i,
+  /^the hindu:/i,
+  /^hindustan times:/i,
+  /^india news,\s*latest/i,
+  /^the times of india:/i,
+  /morning news brief/i,
+  /school assembly/i,
+  /^\w+ \d{1,2}, \d{4}: top news/i,
+  /breaking news headlines/i,
+  /today's breaking news/i,
+  /all the latest news/i,
+  /top stories/i,
+  // Tutorials, explainers, and educational guides (not breaking news)
+  /^(what|how|why)\s+(is|are|to|it works)\b/i,
+  /\b(how it works and why it matters)\b/i,
+  /^(a\s+)?(beginner's\s+)?guide to\b/i,
+  /^everything you need to know about\b/i,
+  /^explained:\s*/i,
+  /\btutorial\b/i,
+  // Static rankings and listicles
+  /^largest \w+ in the world/i,
+  /by nominal gdp/i,
+  /^top \d+ (best|tools|ways|reasons|stocks|economies)\b/i,
+  // Regulatory filings, SEC documents, and crypto/etf prospectus spam
+  /\bForm\s+(S-1|10-K|10-Q|8-K|S-1\/A|6-K)\b/i,
+  /\b(CANARY STAKED|ETF For:)\b/i,
+  /\bSEC Filing\b/i,
+  // Weekly quotes roundups, generic open mics, and retrospective blogs
+  /\bquotes of the week\b/i,
+  /\bopen mike\b/i,
+  /\bpost \d{4} election reflections\b/i,
+];
+
 /** Returns true if a result title or url is non-news, explainer, video, or generic landing page. */
 export function isLowQualityTitle(title: string, url?: string): boolean {
   const outletStripped = title.replace(/\s*\|\s*(the indian express|hindustan times|times of india|ndtv|livemint|the hindu|india today|news18)\s*$/i, "").trim();
@@ -194,64 +246,13 @@ export function isLowQualityTitle(title: string, url?: string): boolean {
     if (/\b(newsletters?|upsc-)\b/.test(cleanUrl)) return true;
 
     const cleanPath = urlPath.replace(/\/+$/, "");
-    const genericPathSuffixes = [
-      "/india-news",
-      "/news",
-      "/india",
-      "/world",
-      "/business",
-      "/sports",
-      "/tech",
-      "/technology",
-      "/section/india",
-      "/news/india",
-      "/columns",
-    ];
-    if (genericPathSuffixes.some((suffix) => cleanPath.endsWith(suffix))) {
+    if (GENERIC_PATH_SUFFIXES.some((suffix) => cleanPath.endsWith(suffix))) {
       return true;
     }
   }
 
   // Reject generic portal landing pages, header titles, and catch-all meta tags
-  const badPatterns = [
-    /^latest news today/i,
-    /^breaking news/i,
-    /latest news from india/i,
-    /top news headlines/i,
-    /news updates \| /i,
-    /^the hindu:/i,
-    /^hindustan times:/i,
-    /^india news,\s*latest/i,
-    /^the times of india:/i,
-    /morning news brief/i,
-    /school assembly/i,
-    /^\w+ \d{1,2}, \d{4}: top news/i,
-    /breaking news headlines/i,
-    /today's breaking news/i,
-    /all the latest news/i,
-    /top stories/i,
-    // Tutorials, explainers, and educational guides (not breaking news)
-    /^(what|how|why)\s+(is|are|to|it works)\b/i,
-    /\b(how it works and why it matters)\b/i,
-    /^(a\s+)?(beginner's\s+)?guide to\b/i,
-    /^everything you need to know about\b/i,
-    /^explained:\s*/i,
-    /\btutorial\b/i,
-    // Static rankings and listicles
-    /^largest \w+ in the world/i,
-    /by nominal gdp/i,
-    /^top \d+ (best|tools|ways|reasons|stocks|economies)\b/i,
-    // Regulatory filings, SEC documents, and crypto/etf prospectus spam
-    /\bForm\s+(S-1|10-K|10-Q|8-K|S-1\/A|6-K)\b/i,
-    /\b(CANARY STAKED|ETF For:)\b/i,
-    /\bSEC Filing\b/i,
-    // Weekly quotes roundups, generic open mics, and retrospective blogs
-    /\bquotes of the week\b/i,
-    /\bopen mike\b/i,
-    /\bpost \d{4} election reflections\b/i,
-  ];
-
-  if (badPatterns.some((re) => re.test(trimmed) || re.test(coreHeadline))) {
+  if (LOW_QUALITY_TITLE_PATTERNS.some((re) => re.test(trimmed) || re.test(coreHeadline))) {
     return true;
   }
 
@@ -311,6 +312,10 @@ function protectAbbreviations(text: string): string {
 function restoreAbbreviations(text: string): string {
   return text.replaceAll(ABBREVIATION_SENTINEL, ".");
 }
+
+const TRAILING_STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "of", "in", "to", "for", "with", "on", "at", "as", "by", "from", "that", "which",
+]);
 
 export function buildWhyItMatters(content?: string, headline?: string): string {
   if (!content || !content.trim()) return "";
@@ -379,10 +384,7 @@ export function buildWhyItMatters(content?: string, headline?: string): string {
   const words = bestSentence.split(/\s+/).filter(Boolean);
   if (words.length > 25) {
     const trimmed = words.slice(0, 25);
-    const trailingStopwords = new Set([
-      "a", "an", "the", "and", "or", "but", "of", "in", "to", "for", "with", "on", "at", "as", "by", "from", "that", "which",
-    ]);
-    while (trimmed.length > 15 && trailingStopwords.has(trimmed[trimmed.length - 1].toLowerCase().replace(/[,;:]$/, ""))) {
+    while (trimmed.length > 15 && TRAILING_STOPWORDS.has(trimmed[trimmed.length - 1].toLowerCase().replace(/[,;:]$/, ""))) {
       trimmed.pop();
     }
     return trimmed.join(" ").replace(/[,;:]+$/, "") + "...";
@@ -427,6 +429,20 @@ export function extractAnalysisAndAuthor(
   return { isAnalysis: true, label: `[Analysis] ` };
 }
 
+const istDateFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+const istTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Kolkata",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
 export function formatToIST(
   dateStr?: string | null,
   options?: { compact?: boolean }
@@ -437,15 +453,15 @@ export function formatToIST(
 
   const isOlderThan24h = Date.now() - date.getTime() > 24 * 3600 * 1000;
 
-  const day = date.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata", day: "numeric" });
-  const month = date.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata", month: "short" });
-  const year = date.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata", year: "numeric" });
-  const time = date.toLocaleTimeString("en-US", {
-    timeZone: "Asia/Kolkata",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
+  let day = "";
+  let month = "";
+  let year = "";
+  for (const part of istDateFormatter.formatToParts(date)) {
+    if (part.type === "day") day = part.value;
+    else if (part.type === "month") month = part.value;
+    else if (part.type === "year") year = part.value;
+  }
+  const time = istTimeFormatter.format(date);
 
   const formatted = options?.compact
     ? `${day} ${month}, ${time}`
@@ -475,34 +491,43 @@ function normalizeHeadlineToken(word: string): string {
   return word;
 }
 
-/** Check if two headlines represent the exact same story from different syndicates */
-export function areHeadlinesSimilar(h1: string, h2: string): boolean {
-  const getKeywords = (str: string) => {
-    return new Set(
-      str
-        .toLowerCase()
-        .replace(/['’]s\b/g, "")
-        .replace(/[^a-z0-9\s]/g, " ")
-        .split(/\s+/)
-        .filter((w) => w.length > 3 && !HEADLINE_STOPWORDS.has(w))
-        .map(normalizeHeadlineToken)
-        .filter((w) => w.length > 3)
-    );
-  };
-  const set1 = getKeywords(h1);
-  const set2 = getKeywords(h2);
+function getHeadlineKeywords(str: string): Set<string> {
+  const words = str
+    .toLowerCase()
+    .replace(/['’]s\b/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/);
+  const result = new Set<string>();
+  for (const w of words) {
+    if (w.length > 3 && !HEADLINE_STOPWORDS.has(w)) {
+      const normalized = normalizeHeadlineToken(w);
+      if (normalized.length > 3) {
+        result.add(normalized);
+      }
+    }
+  }
+  return result;
+}
+
+function areKeywordSetsSimilar(set1: Set<string>, set2: Set<string>): boolean {
   if (set1.size === 0 || set2.size === 0) return false;
 
   let common = 0;
-  for (const w of set1) {
-    if (set2.has(w)) common++;
+  const [smaller, larger] = set1.size <= set2.size ? [set1, set2] : [set2, set1];
+  for (const w of smaller) {
+    if (larger.has(w)) common++;
   }
   if (common < 2) return false;
-  const overlap = common / Math.min(set1.size, set2.size);
+  const overlap = common / smaller.size;
   if (common >= 3) {
     return overlap >= 0.4;
   }
   return overlap >= 0.55;
+}
+
+/** Check if two headlines represent the exact same story from different syndicates */
+export function areHeadlinesSimilar(h1: string, h2: string): boolean {
+  return areKeywordSetsSimilar(getHeadlineKeywords(h1), getHeadlineKeywords(h2));
 }
 
 export interface TavilyRawResult {
@@ -592,7 +617,7 @@ async function fetchCategoryCandidates(
   const query = category.query ?? "";
   if (!query) return [];
 
-  const seenHeadlines: string[] = [];
+  const seenKeywordSets: Set<string>[] = [];
 
   const processCandidates = (
     rawResults: TavilyRawResult[],
@@ -606,10 +631,11 @@ async function fetchCategoryCandidates(
       if (isLowQualityTitle(r.title, r.url)) continue;
 
       const { headline, source } = extractSourceAndCleanHeadline(r.title, r.url);
-      const isDuplicate = seenHeadlines.some((seen) => areHeadlinesSimilar(seen, headline));
+      const keywords = getHeadlineKeywords(headline);
+      const isDuplicate = seenKeywordSets.some((seen) => areKeywordSetsSimilar(seen, keywords));
       if (isDuplicate) continue;
 
-      seenHeadlines.push(headline);
+      seenKeywordSets.push(keywords);
 
       const whyItMatters = buildWhyItMatters(r.content, headline);
       const { isAnalysis, label: analysisLabel } = extractAnalysisAndAuthor(r.title, r.content);
@@ -640,11 +666,7 @@ async function fetchCategoryCandidates(
   if (stories.length < 2) {
     const fallbackRaw = await queryTavilyCategory(apiKey, query, 2, category.includeDomains);
     const fallbackStories = processCandidates(fallbackRaw, 50, true);
-    for (const fb of fallbackStories) {
-      if (!stories.some((s) => areHeadlinesSimilar(s.headline, fb.headline))) {
-        stories.push(fb);
-      }
-    }
+    stories.push(...fallbackStories);
   }
 
   stories.sort((a, b) => b.score - a.score);
@@ -658,10 +680,13 @@ function stripTelegramMarkdownChars(value: string): string {
 function formatCategoryStories(
   stories: ProcessedStory[],
   category: BriefingCategory,
-  globalSeenHeadlines?: string[]
+  globalSeenKeywordSets?: Set<string>[]
 ): string {
-  const uniqueStories = globalSeenHeadlines
-    ? stories.filter((item) => !globalSeenHeadlines.some((seen) => areHeadlinesSimilar(seen, item.headline)))
+  const uniqueStories = globalSeenKeywordSets
+    ? stories.filter((item) => {
+        const kw = getHeadlineKeywords(item.headline);
+        return !globalSeenKeywordSets.some((seen) => areKeywordSetsSimilar(seen, kw));
+      })
     : stories;
 
   if (uniqueStories.length === 0) {
@@ -672,9 +697,9 @@ function formatCategoryStories(
   const targetCount = category.count ?? 4;
   const selected = uniqueStories.slice(0, targetCount);
 
-  if (globalSeenHeadlines) {
+  if (globalSeenKeywordSets) {
     for (const item of selected) {
-      globalSeenHeadlines.push(item.headline);
+      globalSeenKeywordSets.push(getHeadlineKeywords(item.headline));
     }
   }
 
@@ -727,13 +752,13 @@ export async function fetchBriefingSnapshot(_ownerTimezone: string): Promise<str
     BRIEFING_CATEGORIES.map((cat) => fetchCategoryCandidates(TAVILY_API_KEY, cat))
   );
 
-  const globalSeenHeadlines: string[] = [];
+  const globalSeenKeywordSets: Set<string>[] = [];
   const sections: string[] = [];
   for (let i = 0; i < BRIEFING_CATEGORIES.length; i++) {
     const cat = BRIEFING_CATEGORIES[i];
     const result = results[i];
     const stories = result.status === "fulfilled" ? result.value : [];
-    const bullets = formatCategoryStories(stories, cat, globalSeenHeadlines);
+    const bullets = formatCategoryStories(stories, cat, globalSeenKeywordSets);
     if (bullets && bullets !== "Nothing significant today.") {
       sections.push(`${cat.emoji} *${cat.label ?? cat.category}*\n${bullets}`);
     }
